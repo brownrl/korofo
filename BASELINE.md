@@ -38,6 +38,7 @@ The [heading-up navigation notes](HEADING_UP.md) record the movement filter, scr
 - Ready tile URLs point to deterministic object names. The device verifies size and SHA-256, then saves files under `/MAPS/TILES/<first-six-H3-digits>/<remaining-digits>.h3d.zlib`. It also downloads ready neighbors from the response. A temporary file protects the local cache during download.
 - The renderer uses the requested cell and its immediate neighbors when available. Navigation accumulates movement in 6 m samples. Two consecutive displacement bearings within 45 degrees establish a heading and advance the map position. Later changes are smoothed across the shortest angle, with a 3-degree dead band. The last heading is held while stationary. A GPS reacquisition or relocation over 250 m starts north-up until a heading is established.
 - The TF mount reserves a 4 KB internal DMA buffer for FatFs sector transfers. This avoids allocating a bounce buffer during TLS activity. Tile downloads open their temporary file before starting TLS and check the file close result. A local save failure retries after 10 seconds, subject to the map request limit. Failure logs include the free DMA memory and largest available block.
+- mbedTLS allocates its dynamic memory in PSRAM to leave internal RAM available for SD transfers and RSA verification. Certificate and hostname verification remain enabled. HTTPS failures report free and largest available internal and PSRAM blocks. PSRAM can contain TLS secrets, so review flash encryption and physical access risks before deploying beyond the personal prototype.
 - The map redraws after approximately 20 m of accepted movement, an 8-degree heading change, or a newly saved tile, with at least eight seconds between full map refreshes. The serial console reports the displayed heading. Status changes can update the top bar separately, at least five seconds apart. These are firmware thresholds, not guarantees of physical refresh time.
 
 ## Build and reproduce
@@ -73,6 +74,8 @@ Use this checklist when changing the firmware, tile format, service or emulator.
 The current host tests and emulator cover digital behavior. Check display quality, real GPS reception, power use, charging and refresh speed on the physical board when it is available. Komoot route following and overview zoom remain future work.
 
 The revised menu and both Flip states were verified in the emulator on 17 December. Both build profiles and all host tests passed.
+
+11. The 17 December TLS smoke test used an empty emulator card at a public Brussels location. The firmware validated HTTPS certificates, downloaded and saved the requested tile and neighbors, and rendered 5,699 road segments. Stopping and booting the emulator again downloaded the tiles again because it reloads the original card image. Physical TF cards retain writes. The reported allocation failure still needs verification on the physical board with the new firmware.
 
 ## Where to look
 

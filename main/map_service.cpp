@@ -64,7 +64,12 @@ esp_http_client_handle_t http_open(const char *url, int &status)
     if (!client) return nullptr;
     esp_err_t error = esp_http_client_open(client, 0);
     if (error != ESP_OK) {
-        printf("KoRoFo HTTPS open failed: %s.\n", esp_err_to_name(error));
+        printf("KoRoFo HTTPS open failed: %s. Internal free %u, largest %u; PSRAM free %u, largest %u.\n",
+               esp_err_to_name(error),
+               static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+               static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+               static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)),
+               static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
         esp_http_client_cleanup(client); return nullptr;
     }
     esp_http_client_fetch_headers(client);

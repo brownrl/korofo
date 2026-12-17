@@ -1,4 +1,5 @@
 #include "komoot_service.h"
+#include "hardware.h"
 
 #include <cstdio>
 #include <cstring>
@@ -17,21 +18,25 @@
 
 namespace {
 constexpr size_t MAX_BODY = 256 * 1024;
-struct Request { unsigned page; uint32_t id; };
-QueueHandle_t requests = nullptr, results = nullptr;
+constexpr size_t MAX_GPX = 2 * 1024 * 1024;
+enum class RequestKind { Page, Download };
+struct Request { RequestKind kind; unsigned page; uint32_t id; KomootRoute route; };
+QueueHandle_t requests = nullptr, results = nullptr, downloads = nullptr;
 char login[192], password[192], username[192], token[256];
 
-struct Body { char *data; size_t length, capacity; bool overflow; };
+struct Body { char *data; size_t length, capacity; bool overflow; size_t limit; };
 
 esp_err_t collect(esp_http_client_event_t *event)
 {
     if (event->event_id != HTTP_EVENT_ON_DATA || event->data_len <= 0) return ESP_OK;
     auto *body = static_cast<Body *>(event->user_data);
     size_t needed = body->length + static_cast<size_t>(event->data_len) + 1;
-    if (needed > MAX_BODY + 1) { body->overflow = true; return ESP_FAIL; }
+    size_t limit = body->limit ? body->limit : MAX_BODY;
+    if (needed > limit + 1) { body->overflow = true; return ESP_FAIL; }
     if (needed > body->capacity) {
         size_t capacity = body->capacity ? body->capacity : 4096;
         while (capacity < needed) capacity *= 2;
+        if (capacity > limit + 1) capacity = limit + 1;
         auto *data = static_cast<char *>(heap_caps_realloc(body->data, capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!data) return ESP_ERR_NO_MEM;
         body->data = data;
@@ -56,7 +61,7 @@ void encode_segment(const char *input, char *out, size_t capacity)
     out[i] = 0;
 }
 
-bool get(const char *url, const char *user, const char *secret, bool hal, Body &body, int &status)
+bool get(const char *url, const char *user, const char *secret, bool hal, Body &body, int &status, bool gpx = false)
 {
     char credentials[450], authorization[620];
     int length = snprintf(credentials, sizeof(credentials), "%s:%s", user, secret);
@@ -80,7 +85,7 @@ bool get(const char *url, const char *user, const char *secret, bool hal, Body &
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client) { memset(authorization, 0, sizeof(authorization)); return false; }
     esp_http_client_set_header(client, "Authorization", authorization);
-    esp_http_client_set_header(client, "Accept", hal ? "application/hal+json, application/json" : "application/json");
+    esp_http_client_set_header(client, "Accept", gpx ? "application/gpx+xml" : hal ? "application/hal+json, application/json" : "application/json");
     esp_http_client_set_header(client, "User-Agent", "kompy/0.2.0 (+https://github.com/Tsadoq/kompy)");
     esp_err_t result = esp_http_client_perform(client);
     status = esp_http_client_get_status_code(client);
@@ -186,7 +191,10 @@ void fetch(KomootPage &page)
         cJSON_ArrayForEach(tour, routes) {
             if (page.count >= KOMOOT_PAGE_SIZE) break;
             if (!cJSON_IsObject(tour)) continue;
-            KomootRoute &route = page.routes[page.count++];
+            KomootRoute &route = page.routes[page.count];
+            if (!copy_string(cJSON_GetObjectItemCaseSensitive(tour, "id"), route.id, sizeof(route.id)) ||
+                strspn(route.id, "0123456789") != strlen(route.id)) continue;
+            ++page.count;
             cJSON *name = cJSON_GetObjectItemCaseSensitive(tour, "name");
             snprintf(route.name, sizeof(route.name), "%s", cJSON_IsString(name) && name->valuestring && *name->valuestring
                 ? name->valuestring : "Untitled route");
@@ -210,15 +218,65 @@ void fetch(KomootPage &page)
     release(body);
 }
 
+void fetch_gpx(KomootDownload &download)
+{
+    if (!login[0] || !password[0]) {
+        snprintf(download.error, sizeof(download.error), "Set Komoot credentials on the TF card."); return;
+    }
+    if (!hardware_status().wifi_connected) {
+        snprintf(download.error, sizeof(download.error), "Wi-Fi is not connected."); return;
+    }
+    if (time(nullptr) < 1735689600) {
+        snprintf(download.error, sizeof(download.error), "Waiting for a valid device clock."); return;
+    }
+    if (!download.route.id[0] || strspn(download.route.id, "0123456789") != strlen(download.route.id)) {
+        snprintf(download.error, sizeof(download.error), "Invalid Komoot route ID."); return;
+    }
+    KomootPage auth = {};
+    if (!authenticate(auth)) {
+        snprintf(download.error, sizeof(download.error), "%s", auth.error); return;
+    }
+    char url[128];
+    snprintf(url, sizeof(url), "https://api.komoot.de/v007/tours/%s.gpx", download.route.id);
+    Body body = {};
+    body.limit = MAX_GPX;
+    int status = 0;
+    bool ok = get(url, username, token, false, body, status, true);
+    if (!ok || status != 200) {
+        if (status == 401 || status == 403) {
+            memset(username, 0, sizeof(username)); memset(token, 0, sizeof(token));
+        }
+        if (body.overflow) snprintf(download.error, sizeof(download.error), "GPX exceeds the 2 MB limit.");
+        else if (!status) snprintf(download.error, sizeof(download.error), "Could not download the GPX.");
+        else snprintf(download.error, sizeof(download.error), "GPX download failed (HTTP %d).", status);
+        release(body); return;
+    }
+    // Reject HTML error pages and incomplete responses before retaining the file.
+    if (!strstr(body.data, "<gpx") || !strstr(body.data, "</gpx>")) {
+        snprintf(download.error, sizeof(download.error), "Komoot did not return a GPX file.");
+        release(body); return;
+    }
+    download.gpx = body.data;
+    download.size = body.length;
+}
+
 void worker(void *)
 {
     Request request;
     while (true) {
         if (xQueueReceive(requests, &request, portMAX_DELAY) != pdTRUE) continue;
-        KomootPage page = {};
-        page.page = request.page; page.request_id = request.id;
-        fetch(page);
-        xQueueOverwrite(results, &page);
+        if (request.kind == RequestKind::Page) {
+            KomootPage page = {};
+            page.page = request.page; page.request_id = request.id;
+            fetch(page);
+            xQueueOverwrite(results, &page);
+        } else {
+            KomootDownload download = {};
+            download.request_id = request.id; download.route = request.route;
+            fetch_gpx(download);
+            if (xQueueSend(downloads, &download, portMAX_DELAY) != pdTRUE && download.gpx)
+                heap_caps_free(download.gpx);
+        }
     }
 }
 }
@@ -227,12 +285,14 @@ bool komoot_service_start(const KoRoFoSettings &settings)
 {
     snprintf(login, sizeof(login), "%s", settings.komoot_login);
     snprintf(password, sizeof(password), "%s", settings.komoot_password);
-    requests = xQueueCreate(1, sizeof(Request));
+    requests = xQueueCreate(4, sizeof(Request));
     results = xQueueCreate(1, sizeof(KomootPage));
-    if (!requests || !results || xTaskCreate(worker, "korofo_komoot", 16384, nullptr, 2, nullptr) != pdPASS) {
+    downloads = xQueueCreate(1, sizeof(KomootDownload));
+    if (!requests || !results || !downloads || xTaskCreate(worker, "korofo_komoot", 16384, nullptr, 2, nullptr) != pdPASS) {
         if (requests) vQueueDelete(requests);
         if (results) vQueueDelete(results);
-        requests = results = nullptr;
+        if (downloads) vQueueDelete(downloads);
+        requests = results = downloads = nullptr;
         return false;
     }
     return true;
@@ -240,11 +300,29 @@ bool komoot_service_start(const KoRoFoSettings &settings)
 
 bool komoot_request_page(unsigned page, uint32_t id)
 {
-    Request request = {page, id};
-    return requests && xQueueOverwrite(requests, &request) == pdTRUE;
+    Request request = {};
+    request.kind = RequestKind::Page; request.page = page; request.id = id;
+    return requests && xQueueSend(requests, &request, 0) == pdTRUE;
 }
 
 bool komoot_take_page(KomootPage &result)
 {
     return results && xQueueReceive(results, &result, 0) == pdTRUE;
+}
+
+bool komoot_request_download(const KomootRoute &route, uint32_t id)
+{
+    Request request = {};
+    request.kind = RequestKind::Download; request.id = id; request.route = route;
+    return requests && xQueueSend(requests, &request, 0) == pdTRUE;
+}
+
+bool komoot_take_download(KomootDownload &result)
+{
+    return downloads && xQueueReceive(downloads, &result, 0) == pdTRUE;
+}
+
+void komoot_free_gpx(char *gpx)
+{
+    if (gpx) heap_caps_free(gpx);
 }

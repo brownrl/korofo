@@ -15,7 +15,10 @@ The [heading-up navigation notes](HEADING_UP.md) record the movement filter, scr
 
 - Home opens a full-screen menu below the status bar with a centered bold KoRoFo title, a full-width divider and spaced **Save**, **Reset** and **Komoot** buttons. Save and Reset are placeholders. Home returns from the menu to the map.
 - Komoot opens a paginated list of the five most recent planned routes, sorted by date descending. The centered bold Komoot Routes title sits above a full-width divider. Each item shows a smaller bold name and regular-weight distance and elevation in metres. Centered separators divide the items. The touch controls show `<--`, `<<` and `>>` for Back, Previous and Next. Home returns to the menu from the list. Long names wrap onto a second line when possible.
-- Komoot requests run in a background task over HTTPS. The firmware reads `KOMOOT_LOGIN` and `KOMOOT_PASSWORD` from the TF card. The native C++ client follows the same login and listing requests as the existing Python kompy prototype. A failed request shows a message and a Retry button. Route selection and following are future work.
+- Komoot requests run in a background task over HTTPS. The firmware reads `KOMOOT_LOGIN` and `KOMOOT_PASSWORD` from the TF card. The native C++ client follows the same login and listing requests as the existing Python kompy prototype. A failed request shows a message and a Retry button. Each route has a right-arrow button that downloads its GPX. A successful download returns to the Home menu and displays the loaded route. Route following is future work.
+
+- The loaded route is held in external RAM as its Komoot ID, name, distance, elevation gain and GPX bytes. The main menu shows the route between 60% width separators with **Flip** and **Remove** buttons. Flip is a placeholder. Remove frees the device's copy and restores the original menu. It never deletes or changes anything in Komoot.
+- A new selection replaces the old route only after a successful download. The GPX download is limited to 2 MB. Errors leave the previous route intact and offer Retry or Back. The active route is not yet saved to the TF card and is lost on reboot.
 
 ## How we got here
 
@@ -61,6 +64,9 @@ Use this checklist when changing the firmware, tile format, service or emulator.
 5. Test a cold cell and check pending retries and the request limit. Check that the existing map stays usable while a new tile downloads. With a saved tile, disconnect the network and confirm it can still be drawn.
 6. Boot without a card and confirm the exact missing-card message. With USB power toggled, verify the charging indicator and status bar. Check the console for crashes, stack overflows and display errors.
 
+9. Select a route using its right arrow. Confirm the GPX downloads, the menu shows its name, distance and elevation, and Remove restores the original menu. Confirm Flip has no effect yet. Selecting another route replaces the active route only after a successful download.
+10. The 17 December emulator smoke test downloaded a live Komoot GPX, displayed its details and removed it from the menu. Host tests cover route ownership and replacement. Both firmware profiles compiled. Physical hardware and oversized GPX handling remain untested.
+
 The current host tests and emulator cover digital behavior. Check display quality, real GPS reception, power use, charging and refresh speed on the physical board when it is available. Komoot route following and overview zoom remain future work.
 
 7. Press Home from the map. Confirm Save and Reset do nothing, and open Komoot. With a configured card and network relay, verify five routes, their distances and gains, Next and Previous, and return to the menu and map. Check the missing-credentials or network-error message and Retry.
@@ -73,7 +79,7 @@ The current host tests and emulator cover digital behavior. Check display qualit
 - [Tile requests, cache and retry handling](main/map_service.cpp)
 - [Map drawing and status bar](main/map_renderer.cpp)
 - [Home menu layout and touch hit areas](main/menu_layout.h)
-- [Touch and Home input](main/touch_input.cpp) and [Komoot requests](main/komoot_service.cpp)
+- [Touch and Home input](main/touch_input.cpp), [Komoot requests](main/komoot_service.cpp) and [loaded route state](main/loaded_route.cpp)
 - [Movement filtering and rotation](main/map_navigation.h)
 - [Laravel cell service](https://github.com/brownrl/offlinemaps/blob/main/app/Services/H3/MapCellService.php) and [tile builder](https://github.com/brownrl/offlinemaps/blob/main/app/Services/H3/MapTileBuilder.php)
 - [H3D2 encoder](https://github.com/brownrl/offlinemaps/blob/main/app/Services/H3/H3TileEncoder.php) and [batch job](https://github.com/brownrl/offlinemaps/blob/main/app/Jobs/ProcessH3Batch.php)

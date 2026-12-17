@@ -14,6 +14,7 @@
 #include "map_renderer.h"
 #include "map_service.h"
 #include "komoot_service.h"
+#include "loaded_route.h"
 #include "menu_layout.h"
 #include "touch_input.h"
 
@@ -88,12 +89,21 @@ extern "C" void app_main()
     int64_t last_map_refresh = esp_timer_get_time();
     int64_t last_status_refresh = last_map_refresh;
     bool map_dirty = false;
-    bool screen_dirty = false, force_map = false, loading = false;
+    bool screen_dirty = false, force_map = false, loading = false, downloading = false;
     Screen screen = Screen::Map;
     KomootPage page = {};
+    KomootRoute selected = {};
+    char download_error[80] = {};
     uint32_t request_id = 0;
+    auto request_download = [&]() {
+        download_error[0] = 0;
+        downloading = komoot_request_download(selected, ++request_id);
+        if (!downloading) snprintf(download_error, sizeof(download_error), "Komoot service unavailable.");
+        screen_dirty = true;
+    };
     auto request_page = [&](unsigned number) {
         page = {};
+        download_error[0] = 0;
         page.page = number;
         loading = komoot_request_page(number, ++request_id);
         if (!loading) snprintf(page.error, sizeof(page.error), "Komoot service unavailable.");
@@ -108,30 +118,60 @@ extern "C" void app_main()
         while (touch_input_take(input)) {
             if (input.home) {
                 if (screen == Screen::Map) screen = Screen::Menu;
-                else if (screen == Screen::Komoot) { screen = Screen::Menu; ++request_id; }
+                else if (screen == Screen::Komoot) { screen = Screen::Menu; ++request_id; downloading = false; }
                 else { screen = Screen::Map; force_map = true; }
                 screen_dirty = true;
             } else if (input.touch && screen == Screen::Menu) {
                 // Save and Reset are placeholders for now.
-                if (KoRoFoMenu::komoot.contains(input.x, input.y)) {
+                if (loaded_route() && KoRoFoMenu::remove.contains(input.x, input.y)) {
+                    loaded_route_clear();
+                    screen_dirty = true;
+                } else if (KoRoFoMenu::komoot.contains(input.x, input.y)) {
                     screen = Screen::Komoot;
                     request_page(0);
                 }
+                // Flip is a placeholder for later route navigation.
             } else if (input.touch && screen == Screen::Komoot) {
                 if (KoRoFoMenu::back.contains(input.x, input.y)) {
-                    screen = Screen::Menu; ++request_id; screen_dirty = true;
-                } else if (!loading && page.error[0] && KoRoFoMenu::retry.contains(input.x, input.y)) {
+                    screen = Screen::Menu; ++request_id; downloading = false; screen_dirty = true;
+                } else if (!loading && !downloading && download_error[0] && KoRoFoMenu::retry.contains(input.x, input.y)) {
+                    request_download();
+                } else if (!loading && !downloading && !download_error[0] && page.error[0] && KoRoFoMenu::retry.contains(input.x, input.y)) {
                     request_page(page.page);
-                } else if (!loading && KoRoFoMenu::previous.contains(input.x, input.y) && page.page > 0) {
-                    request_page(page.page - 1);
-                } else if (!loading && !page.error[0] && page.has_next && KoRoFoMenu::next.contains(input.x, input.y)) {
-                    request_page(page.page + 1);
+                } else if (!loading && !downloading && !download_error[0] && !page.error[0]) {
+                    if (KoRoFoMenu::previous.contains(input.x, input.y) && page.page > 0) {
+                        request_page(page.page - 1);
+                    } else if (page.has_next && KoRoFoMenu::next.contains(input.x, input.y)) {
+                        request_page(page.page + 1);
+                    } else {
+                        for (unsigned i = 0; i < page.count; ++i) {
+                            if (KoRoFoMenu::route_arrow(i).contains(input.x, input.y)) {
+                                selected = page.routes[i];
+                                request_download();
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
         KomootPage result;
         if (komoot_take_page(result) && screen == Screen::Komoot && result.request_id == request_id) {
             page = result; loading = false; screen_dirty = true;
+        }
+        KomootDownload download;
+        if (komoot_take_download(download)) {
+            if (screen == Screen::Komoot && downloading && download.request_id == request_id) {
+                downloading = false;
+                if (loaded_route_set(download)) {
+                    screen = Screen::Menu;
+                    printf("KoRoFo loaded a Komoot GPX (%u bytes).\n", static_cast<unsigned>(loaded_route()->size));
+                } else {
+                    snprintf(download_error, sizeof(download_error), "%s", download.error[0] ? download.error : "Could not load the route.");
+                }
+                screen_dirty = true;
+            }
+            komoot_free_gpx(download.gpx);
         }
         char current_cell[20] = {};
         if (current.gps_fix && map_cell_at(current.latitude, current.longitude, current_cell, sizeof(current_cell))) {
@@ -157,7 +197,7 @@ extern "C" void app_main()
         if (current_revision != revision) { revision = current_revision; map_dirty = true; }
         if (screen_dirty && screen != Screen::Map) {
             if (screen == Screen::Menu) renderer_menu(current);
-            else renderer_komoot(current, page, loading);
+            else renderer_komoot(current, page, loading, downloading, download_error);
             screen_dirty = false;
             last_status_refresh = esp_timer_get_time();
             last_minute = time(nullptr) / 60;

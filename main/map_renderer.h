@@ -9,4 +9,4 @@ void renderer_status(const KoRoFoStatus &status);
 
 #include "komoot_service.h"
 void renderer_menu(const KoRoFoStatus &status);
-void renderer_komoot(const KoRoFoStatus &status, const KomootPage &page, bool loading);
+void renderer_komoot(const KoRoFoStatus &status, const KomootPage &page, bool loading, bool downloading, const char *download_error);

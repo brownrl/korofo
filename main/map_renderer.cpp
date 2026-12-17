@@ -13,6 +13,7 @@
 #include "fonts/fira_bold_16.h"
 #include "fonts/fira_bold_20.h"
 #include "menu_layout.h"
+#include "loaded_route.h"
 #include "esp_heap_caps.h"
 #include "h3/h3api.h"
 #include "miniz.h"
@@ -349,6 +350,29 @@ void route_name(const char *name, int x, int y, int width)
     font_label(FiraBold_16, line, x, y + 32);
 }
 
+void route_details(const KomootRoute &route, int x, int y)
+{
+    char details[96], distance[32], elevation[32];
+    if (route.has_distance) snprintf(distance, sizeof(distance), "%.1f km", route.distance_km);
+    else snprintf(distance, sizeof(distance), "-- km");
+    if (route.has_elevation) snprintf(elevation, sizeof(elevation), "%.0f m", route.elevation_m);
+    else snprintf(elevation, sizeof(elevation), "-- m");
+    snprintf(details, sizeof(details), "%s    %s", distance, elevation);
+    font_label(FiraSans_12, details, x, y);
+}
+
+void route_arrow(unsigned index)
+{
+    auto box = KoRoFoMenu::route_arrow(index);
+    button(box, "");
+    int x = box.x + box.w / 2, y = box.y + box.h / 2;
+    rect(x - 15, y - 2, 28, 4, BLACK);
+    for (int step = 0; step < 5; ++step) {
+        rect(x + 1 + step * 3, y - 16 + step * 3, 4, 4, BLACK);
+        rect(x + 1 + step * 3, y + 12 - step * 3, 4, 4, BLACK);
+    }
+}
+
 void page_start(const KoRoFoStatus &status, const char *title)
 {
     epd_hl_set_all_white(&display);
@@ -365,14 +389,28 @@ void renderer_menu(const KoRoFoStatus &status)
     button(KoRoFoMenu::save, "Save");
     button(KoRoFoMenu::reset, "Reset");
     button(KoRoFoMenu::komoot, "Komoot");
+    if (const LoadedRoute *loaded = loaded_route()) {
+        rect(108, 526, 324, 2, BLACK);
+        font_label(FiraSans_12, "Loaded Route", 24, 567);
+        route_name(loaded->route.name, 24, 609, 492);
+        route_details(loaded->route, 24, 701);
+        rect(108, 724, 324, 2, BLACK);
+        button(KoRoFoMenu::flip, "Flip");
+        button(KoRoFoMenu::remove, "Remove");
+    }
     refresh();
 }
 
-void renderer_komoot(const KoRoFoStatus &status, const KomootPage &page, bool loading)
+void renderer_komoot(const KoRoFoStatus &status, const KomootPage &page, bool loading, bool downloading, const char *download_error)
 {
     if (!pixels) return;
     page_start(status, "Komoot Routes");
-    if (loading) {
+    if (downloading) {
+        label("Downloading route...", 24, 160);
+    } else if (download_error && download_error[0]) {
+        text(download_error, 24, 160);
+        button(KoRoFoMenu::retry, "Retry");
+    } else if (loading) {
         label("Loading routes...", 24, 160);
     } else if (page.error[0]) {
         // Use the smaller font for longer messages.
@@ -383,14 +421,9 @@ void renderer_komoot(const KoRoFoStatus &status, const KomootPage &page, bool lo
     } else {
         for (unsigned i = 0; i < page.count; ++i) {
             int y = 112 + i * 140;
-            route_name(page.routes[i].name, 24, y + 30, 492);
-            char details[96], distance[32], elevation[32];
-            if (page.routes[i].has_distance) snprintf(distance, sizeof(distance), "%.1f km", page.routes[i].distance_km);
-            else snprintf(distance, sizeof(distance), "-- km");
-            if (page.routes[i].has_elevation) snprintf(elevation, sizeof(elevation), "%.0f m", page.routes[i].elevation_m);
-            else snprintf(elevation, sizeof(elevation), "-- m");
-            snprintf(details, sizeof(details), "%s    %s", distance, elevation);
-            font_label(FiraSans_12, details, 24, y + 92);
+            route_name(page.routes[i].name, 24, y + 30, 408);
+            route_details(page.routes[i], 24, y + 92);
+            route_arrow(i);
             if (i + 1 < page.count) rect(WIDTH / 6, y + 124, WIDTH * 2 / 3, 1, BLACK);
         }
     }
@@ -398,7 +431,7 @@ void renderer_komoot(const KoRoFoStatus &status, const KomootPage &page, bool lo
     snprintf(number, sizeof(number), "Page %u", page.page + 1);
     text(number, 24, 826);
     button(KoRoFoMenu::back, "<--");
-    button(KoRoFoMenu::previous, "<<", !loading && page.page > 0);
-    button(KoRoFoMenu::next, ">>", !loading && !page.error[0] && page.has_next);
+    button(KoRoFoMenu::previous, "<<", !loading && !downloading && !(download_error && download_error[0]) && page.page > 0);
+    button(KoRoFoMenu::next, ">>", !loading && !downloading && !(download_error && download_error[0]) && !page.error[0] && page.has_next);
     refresh();
 }

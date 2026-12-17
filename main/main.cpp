@@ -123,14 +123,15 @@ extern "C" void app_main()
                 screen_dirty = true;
             } else if (input.touch && screen == Screen::Menu) {
                 // Save and Reset are placeholders for now.
-                if (loaded_route() && KoRoFoMenu::remove.contains(input.x, input.y)) {
+                if (KoRoFoMenu::flip.contains(input.x, input.y) && loaded_route_toggle_flip()) {
+                    screen_dirty = true;
+                } else if (loaded_route() && KoRoFoMenu::remove.contains(input.x, input.y)) {
                     loaded_route_clear();
                     screen_dirty = true;
                 } else if (KoRoFoMenu::komoot.contains(input.x, input.y)) {
                     screen = Screen::Komoot;
                     request_page(0);
                 }
-                // Flip is a placeholder for later route navigation.
             } else if (input.touch && screen == Screen::Komoot) {
                 if (KoRoFoMenu::back.contains(input.x, input.y)) {
                     screen = Screen::Menu; ++request_id; downloading = false; screen_dirty = true;

@@ -10,14 +10,16 @@ struct Rect {
                px < static_cast<unsigned>(x + w) && py < static_cast<unsigned>(y + h);
     }
 };
-constexpr Rect save = {24, 136, 492, 100};
-constexpr Rect reset = {24, 256, 492, 100};
-constexpr Rect komoot = {24, 396, 492, 100};
+constexpr Rect save = {24, 136, 240, 100};
+constexpr Rect reset = {276, 136, 240, 100};
+constexpr int menu_divider_y = 266;
+constexpr Rect komoot = {24, 300, 492, 100};
+constexpr int route_top_y = 432, route_bottom_y = 565;
 constexpr Rect back = {24, 846, 130, 90};
 constexpr Rect previous = {166, 846, 202, 90};
 constexpr Rect next = {380, 846, 136, 90};
 constexpr Rect retry = {170, 590, 200, 80};
-constexpr Rect flip = {24, 750, 492, 78};
-constexpr Rect remove = {24, 848, 492, 78};
+constexpr Rect flip = {24, 590, 240, 90};
+constexpr Rect remove = {276, 590, 240, 90};
 constexpr Rect route_arrow(unsigned index) { return {452, 132 + static_cast<int>(index) * 140, 64, 78}; }
 }

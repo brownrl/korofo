@@ -288,16 +288,18 @@ void font_label(const EpdFont &face, const char *value, int x, int y, bool cente
     epd_write_string(&face, value, &x, &y, pixels, &font);
 }
 
-void button(KoRoFoMenu::Rect box, const char *value, bool enabled = true)
+void button(KoRoFoMenu::Rect box, const char *value, bool enabled = true, bool selected = false)
 {
     uint8_t border = enabled ? BLACK : 0xb0;
+    if (selected) rect(box.x, box.y, box.w, box.h, BLACK);
     rect(box.x, box.y, box.w, 2, border);
     rect(box.x, box.y + box.h - 2, box.w, 2, border);
     rect(box.x, box.y, 2, box.h, border);
     rect(box.x + box.w - 2, box.y, 2, box.h, border);
     EpdFontProperties font = epd_font_properties_default();
     font.flags = EPD_DRAW_ALIGN_CENTER;
-    if (!enabled) font.fg_color = 8;
+    if (selected) { font.fg_color = 15; font.bg_color = 0; }
+    else if (!enabled) font.fg_color = 8;
     int x = box.x + box.w / 2, y = box.y + box.h / 2 + 8;
     epd_write_string(&FiraSans_20, value, &x, &y, pixels, &font);
 }
@@ -319,11 +321,11 @@ size_t previous_character(const char *value, size_t length)
     return length;
 }
 
-void route_name(const char *name, int x, int y, int width)
+bool route_name(const char *name, int x, int y, int width)
 {
     char line[136];
     snprintf(line, sizeof(line), "%s", name);
-    if (label_width(line) <= width) { font_label(FiraBold_16, line, x, y); return; }
+    if (label_width(line) <= width) { font_label(FiraBold_16, line, x, y); return false; }
 
     size_t split = strlen(line);
     while (split && label_width(line) > width) {
@@ -348,6 +350,7 @@ void route_name(const char *name, int x, int y, int width)
         }
     }
     font_label(FiraBold_16, line, x, y + 32);
+    return true;
 }
 
 void route_details(const KomootRoute &route, int x, int y)
@@ -388,14 +391,14 @@ void renderer_menu(const KoRoFoStatus &status)
     page_start(status, "KoRoFo");
     button(KoRoFoMenu::save, "Save");
     button(KoRoFoMenu::reset, "Reset");
+    rect(108, KoRoFoMenu::menu_divider_y, 324, 2, BLACK);
     button(KoRoFoMenu::komoot, "Komoot");
     if (const LoadedRoute *loaded = loaded_route()) {
-        rect(108, 526, 324, 2, BLACK);
-        font_label(FiraSans_12, "Loaded Route", 24, 567);
-        route_name(loaded->route.name, 24, 609, 492);
-        route_details(loaded->route, 24, 701);
-        rect(108, 724, 324, 2, BLACK);
-        button(KoRoFoMenu::flip, "Flip");
+        rect(108, KoRoFoMenu::route_top_y, 324, 2, BLACK);
+        bool wrapped = route_name(loaded->route.name, 24, 480, 492);
+        route_details(loaded->route, 24, wrapped ? 538 : 506);
+        rect(108, KoRoFoMenu::route_bottom_y, 324, 2, BLACK);
+        button(KoRoFoMenu::flip, "Flip", true, loaded->flipped);
         button(KoRoFoMenu::remove, "Remove");
     }
     refresh();

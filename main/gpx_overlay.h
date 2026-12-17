@@ -1,0 +1,30 @@
+#pragma once
+
+#include <cstddef>
+
+struct GpxChevron {
+    double latitude;
+    double longitude;
+    float bearing;
+};
+
+struct GpxPosition {
+    double latitude;
+    double longitude;
+};
+
+struct GpxOverlay {
+    GpxChevron *items;
+    size_t count;
+    GpxPosition start, end;
+    bool has_endpoints;
+};
+
+enum class GpxOverlayResult { Ok, Invalid, NoTrack, TooLong, NoMemory };
+
+// Build once when the GPX is downloaded. The source GPX is never modified.
+GpxOverlayResult gpx_overlay_build(const char *gpx, size_t size, GpxOverlay &output);
+void gpx_overlay_free(GpxOverlay &overlay);
+
+// Screen angle clockwise from up, accounting for map rotation and Flip.
+double gpx_chevron_screen_angle(double bearing, double map_heading, bool flipped);

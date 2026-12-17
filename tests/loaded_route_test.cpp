@@ -18,10 +18,16 @@ int main()
 {
     assert(!loaded_route() && !loaded_route_toggle_flip());
     KomootDownload first = make_download("123");
+    first.overlay.items = static_cast<GpxChevron *>(std::malloc(sizeof(GpxChevron)));
+    assert(first.overlay.items);
+    first.overlay.count = 1;
+    first.overlay.items[0] = {50, 4, 90};
     assert(loaded_route_set(first));
     assert(!first.gpx && loaded_route() && !std::strcmp(loaded_route()->route.id, "123"));
+    assert(!first.overlay.items && loaded_route()->overlay.count == 1);
     assert(!loaded_route()->flipped);
     assert(loaded_route_toggle_flip() && loaded_route()->flipped);
+    assert(loaded_route()->overlay.items[0].bearing == 90);
     KomootDownload failed = {};
     std::strcpy(failed.error, "Download failed");
     assert(!loaded_route_set(failed));

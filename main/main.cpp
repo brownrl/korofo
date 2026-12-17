@@ -172,7 +172,7 @@ extern "C" void app_main()
                 }
                 screen_dirty = true;
             }
-            komoot_free_gpx(download.gpx);
+            komoot_release_download(download);
         }
         char current_cell[20] = {};
         if (current.gps_fix && map_cell_at(current.latitude, current.longitude, current_cell, sizeof(current_cell))) {

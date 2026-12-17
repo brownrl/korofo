@@ -8,7 +8,7 @@ for source in vendor/h3/*.c; do
 done
 for source in tests/*_test.cpp; do
     name="$(basename "${source%.cpp}")"
-    c++ -std=c++17 -Wall -Wextra -Werror -I vendor "$source" "$temp_dir"/*.o -lm -o "$temp_dir/$name"
+    c++ -std=c++17 -Wall -Wextra -Werror -I vendor "$source" main/gpx_overlay.cpp "$temp_dir"/*.o -lm -o "$temp_dir/$name"
     "$temp_dir/$name"
     printf 'Passed %s\n' "$name"
 done

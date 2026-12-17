@@ -251,13 +251,18 @@ void fetch_gpx(KomootDownload &download)
         else snprintf(download.error, sizeof(download.error), "GPX download failed (HTTP %d).", status);
         release(body); return;
     }
-    // Reject HTML error pages and incomplete responses before retaining the file.
-    if (!strstr(body.data, "<gpx") || !strstr(body.data, "</gpx>")) {
-        snprintf(download.error, sizeof(download.error), "Komoot did not return a GPX file.");
+    // Prepare the overlay on the worker, keeping XML parsing off the UI task.
+    auto result = gpx_overlay_build(body.data, body.length, download.overlay);
+    if (result != GpxOverlayResult::Ok) {
+        const char *message = result == GpxOverlayResult::NoTrack ? "GPX has no usable track." :
+            result == GpxOverlayResult::TooLong ? "GPX route is too long." :
+            result == GpxOverlayResult::NoMemory ? "Not enough memory for route." : "Invalid GPX file.";
+        snprintf(download.error, sizeof(download.error), "%s", message);
         release(body); return;
     }
     download.gpx = body.data;
     download.size = body.length;
+    printf("KoRoFo GPX prepared: %u direction chevrons.\n", static_cast<unsigned>(download.overlay.count));
 }
 
 void worker(void *)
@@ -274,8 +279,8 @@ void worker(void *)
             KomootDownload download = {};
             download.request_id = request.id; download.route = request.route;
             fetch_gpx(download);
-            if (xQueueSend(downloads, &download, portMAX_DELAY) != pdTRUE && download.gpx)
-                heap_caps_free(download.gpx);
+            if (xQueueSend(downloads, &download, portMAX_DELAY) != pdTRUE)
+                komoot_release_download(download);
         }
     }
 }
@@ -325,4 +330,12 @@ bool komoot_take_download(KomootDownload &result)
 void komoot_free_gpx(char *gpx)
 {
     if (gpx) heap_caps_free(gpx);
+}
+
+void komoot_release_download(KomootDownload &download)
+{
+    komoot_free_gpx(download.gpx);
+    gpx_overlay_free(download.overlay);
+    download.gpx = nullptr;
+    download.size = 0;
 }

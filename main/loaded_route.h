@@ -9,10 +9,11 @@ struct LoadedRoute {
     const char *gpx;
     size_t size;
     bool flipped;
+    GpxOverlay overlay;
 };
 
 const LoadedRoute *loaded_route();
-// Takes ownership of download.gpx on success, leaving it null in download.
+// Takes ownership of the GPX and overlay on success.
 bool loaded_route_set(KomootDownload &download);
 void loaded_route_clear();
 // Returns false when no route is loaded.

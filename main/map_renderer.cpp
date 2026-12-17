@@ -76,13 +76,13 @@ int outcode(float x, float y)
     return (x < 0 ? 1 : x >= WIDTH ? 2 : 0) | (y < BAR ? 4 : y >= HEIGHT ? 8 : 0);
 }
 
-void map_line(float x0, float y0, float x1, float y1)
+void map_line(float x0, float y0, float x1, float y1, uint8_t color = BLACK)
 {
     for (int i = 0; i < 10; i++) {
         int a = outcode(x0, y0), b = outcode(x1, y1);
         if (!(a | b)) {
             epd_draw_line(std::clamp<int>(lroundf(x0), 0, WIDTH-1), std::clamp<int>(lroundf(y0), BAR, HEIGHT-1),
-                          std::clamp<int>(lroundf(x1), 0, WIDTH-1), std::clamp<int>(lroundf(y1), BAR, HEIGHT-1), BLACK, pixels);
+                          std::clamp<int>(lroundf(x1), 0, WIDTH-1), std::clamp<int>(lroundf(y1), BAR, HEIGHT-1), color, pixels);
             return;
         }
         if (a & b) return;
@@ -93,6 +93,87 @@ void map_line(float x0, float y0, float x1, float y1)
         else if (code & 1) { x = 0; y = y0 + (y1-y0) * (x-x0) / (x1-x0); }
         else { x = WIDTH-1; y = y0 + (y1-y0) * (x-x0) / (x1-x0); }
         if (code == a) { x0 = x; y0 = y; } else { x1 = x; y1 = y; }
+    }
+}
+
+void overlay_stroke(float x0, float y0, float x1, float y1, int radius, uint8_t color)
+{
+    float length = std::hypot(x1 - x0, y1 - y0);
+    if (length < 0.01f) return;
+    float nx = -(y1 - y0) / length, ny = (x1 - x0) / length;
+    for (int i = -radius; i <= radius; ++i)
+        map_line(x0 + nx * i, y0 + ny * i, x1 + nx * i, y1 + ny * i, color);
+}
+
+bool overlay_point(double lat, double lon, const KoRoFoStatus &status,
+                   const MapRotation &rotation, MapPoint &screen)
+{
+    constexpr double rad = 0.017453292519943295;
+    constexpr double scale = WIDTH / VIEW_WIDTH_METRES;
+    double longitude_limit = 0.009 / std::max(0.001, std::cos(status.latitude * rad));
+    if (std::fabs(lat - status.latitude) > 0.009 ||
+        std::fabs(std::remainder(lon - status.longitude, 360.0)) > longitude_limit) return false;
+    MapPoint displacement = project_map_position(lat, lon, status.latitude, status.longitude);
+    screen = rotation.screen_point(displacement, ANCHOR_X, ANCHOR_Y, scale);
+    return screen.x >= -16 && screen.x <= WIDTH + 16 && screen.y >= BAR - 16 && screen.y <= HEIGHT + 16;
+}
+
+void route_start_marker(MapPoint p)
+{
+    // White disk and a small black ring.
+    for (int y = -12; y <= 12; ++y) {
+        int outer = static_cast<int>(std::sqrt(144 - y * y));
+        map_line(p.x - outer, p.y + y, p.x + outer, p.y + y, WHITE);
+    }
+    for (int y = -9; y <= 9; ++y) {
+        int outer = static_cast<int>(std::sqrt(81 - y * y));
+        if (std::abs(y) >= 6) map_line(p.x - outer, p.y + y, p.x + outer, p.y + y);
+        else {
+            int inner = static_cast<int>(std::sqrt(36 - y * y)) + 1;
+            map_line(p.x - outer, p.y + y, p.x - inner, p.y + y);
+            map_line(p.x + inner, p.y + y, p.x + outer, p.y + y);
+        }
+    }
+}
+
+void route_end_marker(MapPoint p, bool shared)
+{
+    float r = shared ? 4 : 7;
+    if (!shared) {
+        overlay_stroke(p.x-r, p.y-r, p.x+r, p.y+r, 4, WHITE);
+        overlay_stroke(p.x-r, p.y+r, p.x+r, p.y-r, 4, WHITE);
+    }
+    overlay_stroke(p.x-r, p.y-r, p.x+r, p.y+r, 2, BLACK);
+    overlay_stroke(p.x-r, p.y+r, p.x+r, p.y-r, 2, BLACK);
+}
+
+void draw_route_chevrons(const KoRoFoStatus &status, const MapRotation &rotation, double heading)
+{
+    const LoadedRoute *route = loaded_route();
+    if (!route) return;
+    constexpr double rad = 0.017453292519943295;
+    for (size_t i = 0; i < route->overlay.count; ++i) {
+        const GpxChevron &arrow = route->overlay.items[i];
+        MapPoint p;
+        if (!overlay_point(arrow.latitude, arrow.longitude, status, rotation, p)) continue;
+        double angle = gpx_chevron_screen_angle(arrow.bearing, heading, route->flipped) * rad;
+        // Forward and right vectors in screen coordinates.
+        float fx = std::sin(angle), fy = -std::cos(angle), rx = -fy, ry = fx;
+        float tx = p.x + 8 * fx, ty = p.y + 8 * fy;
+        float lx = p.x - 5 * fx - 7 * rx, ly = p.y - 5 * fy - 7 * ry;
+        float ex = p.x - 5 * fx + 7 * rx, ey = p.y - 5 * fy + 7 * ry;
+        overlay_stroke(lx, ly, tx, ty, 5, WHITE);
+        overlay_stroke(tx, ty, ex, ey, 5, WHITE);
+        overlay_stroke(lx, ly, tx, ty, 3, BLACK);
+        overlay_stroke(tx, ty, ex, ey, 3, BLACK);
+    }
+    if (route->overlay.has_endpoints) {
+        MapPoint start, end;
+        const auto &a = route->overlay.start, &b = route->overlay.end;
+        bool show_start = overlay_point(a.latitude, a.longitude, status, rotation, start);
+        bool show_end = overlay_point(b.latitude, b.longitude, status, rotation, end);
+        if (show_start) route_start_marker(start);
+        if (show_end) route_end_marker(end, show_start && std::hypot(start.x-end.x, start.y-end.y) < 3);
     }
 }
 
@@ -252,6 +333,7 @@ void renderer_map(const KoRoFoStatus &status, const char *cell, double heading)
                 if (hypot(distance.x, distance.y) <= 2500) segments += draw_tile(index, status, rotation);
             }
         }
+        draw_route_chevrons(status, rotation, heading);
         // The GPS position is at the triangle's centroid. The map rotates
         // beneath it, so its tip always points in the direction of travel.
         const int x = lround(ANCHOR_X), y = lround(ANCHOR_Y);

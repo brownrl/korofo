@@ -10,6 +10,8 @@
 #include "epdiy.h"
 #include "firasans_12.h"
 #include "firasans_20.h"
+#include "fonts/fira_bold_16.h"
+#include "fonts/fira_bold_20.h"
 #include "menu_layout.h"
 #include "esp_heap_caps.h"
 #include "h3/h3api.h"
@@ -277,6 +279,14 @@ void label(const char *value, int x, int y)
     epd_write_string(&FiraSans_20, value, &x, &y, pixels, &font);
 }
 
+void font_label(const EpdFont &face, const char *value, int x, int y, bool centered = false)
+{
+    EpdFontProperties font = epd_font_properties_default();
+    font.fallback_glyph = '?';
+    if (centered) font.flags = EPD_DRAW_ALIGN_CENTER;
+    epd_write_string(&face, value, &x, &y, pixels, &font);
+}
+
 void button(KoRoFoMenu::Rect box, const char *value, bool enabled = true)
 {
     uint8_t border = enabled ? BLACK : 0xb0;
@@ -286,6 +296,7 @@ void button(KoRoFoMenu::Rect box, const char *value, bool enabled = true)
     rect(box.x + box.w - 2, box.y, 2, box.h, border);
     EpdFontProperties font = epd_font_properties_default();
     font.flags = EPD_DRAW_ALIGN_CENTER;
+    if (!enabled) font.fg_color = 8;
     int x = box.x + box.w / 2, y = box.y + box.h / 2 + 8;
     epd_write_string(&FiraSans_20, value, &x, &y, pixels, &font);
 }
@@ -294,7 +305,8 @@ int label_width(const char *value)
 {
     EpdFontProperties font = epd_font_properties_default();
     int x = 0, y = 0, x1, y1, width, height;
-    epd_get_text_bounds(&FiraSans_20, value, &x, &y, &x1, &y1, &width, &height, &font);
+    font.fallback_glyph = '?';
+    epd_get_text_bounds(&FiraBold_16, value, &x, &y, &x1, &y1, &width, &height, &font);
     return width;
 }
 
@@ -310,7 +322,7 @@ void route_name(const char *name, int x, int y, int width)
 {
     char line[136];
     snprintf(line, sizeof(line), "%s", name);
-    if (label_width(line) <= width) { label(line, x, y); return; }
+    if (label_width(line) <= width) { font_label(FiraBold_16, line, x, y); return; }
 
     size_t split = strlen(line);
     while (split && label_width(line) > width) {
@@ -321,7 +333,7 @@ void route_name(const char *name, int x, int y, int width)
     size_t word = split;
     while (word > split * 2 / 3 && name[word] != ' ') --word;
     if (word > split * 2 / 3) { split = word; line[split] = 0; }
-    label(line, x, y);
+    font_label(FiraBold_16, line, x, y);
     const char *rest = name + split;
     while (*rest == ' ') ++rest;
     snprintf(line, sizeof(line), "%s", rest);
@@ -334,14 +346,15 @@ void route_name(const char *name, int x, int y, int width)
             line[length] = 0;
         }
     }
-    label(line, x, y + 34);
+    font_label(FiraBold_16, line, x, y + 32);
 }
 
 void page_start(const KoRoFoStatus &status, const char *title)
 {
     epd_hl_set_all_white(&display);
     status_bar(status);
-    label(title, 24, 80);
+    font_label(FiraBold_20, title, WIDTH / 2, 82, true);
+    rect(0, 103, WIDTH, 2, BLACK);
 }
 }
 
@@ -358,7 +371,7 @@ void renderer_menu(const KoRoFoStatus &status)
 void renderer_komoot(const KoRoFoStatus &status, const KomootPage &page, bool loading)
 {
     if (!pixels) return;
-    page_start(status, "Komoot planned routes");
+    page_start(status, "Komoot Routes");
     if (loading) {
         label("Loading routes...", 24, 160);
     } else if (page.error[0]) {
@@ -370,22 +383,22 @@ void renderer_komoot(const KoRoFoStatus &status, const KomootPage &page, bool lo
     } else {
         for (unsigned i = 0; i < page.count; ++i) {
             int y = 112 + i * 140;
-            route_name(page.routes[i].name, 24, y + 22, 492);
+            route_name(page.routes[i].name, 24, y + 30, 492);
             char details[96], distance[32], elevation[32];
             if (page.routes[i].has_distance) snprintf(distance, sizeof(distance), "%.1f km", page.routes[i].distance_km);
             else snprintf(distance, sizeof(distance), "-- km");
-            if (page.routes[i].has_elevation) snprintf(elevation, sizeof(elevation), "%.0f m gain", page.routes[i].elevation_m);
-            else snprintf(elevation, sizeof(elevation), "-- m gain");
+            if (page.routes[i].has_elevation) snprintf(elevation, sizeof(elevation), "%.0f m", page.routes[i].elevation_m);
+            else snprintf(elevation, sizeof(elevation), "-- m");
             snprintf(details, sizeof(details), "%s    %s", distance, elevation);
-            label(details, 24, y + 96);
-            rect(24, y + 124, 492, 1, 0xb0);
+            font_label(FiraSans_12, details, 24, y + 92);
+            if (i + 1 < page.count) rect(WIDTH / 6, y + 124, WIDTH * 2 / 3, 1, BLACK);
         }
     }
     char number[32];
     snprintf(number, sizeof(number), "Page %u", page.page + 1);
     text(number, 24, 826);
-    button(KoRoFoMenu::back, "Back");
-    button(KoRoFoMenu::previous, "Previous", !loading && page.page > 0);
-    button(KoRoFoMenu::next, "Next", !loading && !page.error[0] && page.has_next);
+    button(KoRoFoMenu::back, "<--");
+    button(KoRoFoMenu::previous, "<<", !loading && page.page > 0);
+    button(KoRoFoMenu::next, ">>", !loading && !page.error[0] && page.has_next);
     refresh();
 }

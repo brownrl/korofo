@@ -37,10 +37,14 @@ Komoot credentials are optional for map use. The optional `TZ` setting accepts a
 
 The device requests H3 resolution 7 cells from the [offline map service](https://github.com/brownrl/offlinemaps). It verifies and caches H3D2 compressed tiles on the TF card. The map can use cached tiles without an internet connection. New cells and ready neighbors are downloaded when the service is available.
 
-Press Home to open the menu. Tap Komoot to load planned routes sorted by date. Previous, Next and Back are touch controls. Home returns one screen. Save and Reset currently do nothing. The native C++ client follows the login and listing requests used by kompy. Komoot may change these endpoints.
+Press Home to open the menu. Tap Komoot to load planned routes sorted by date. The `<--`, `<<` and `>>` touch controls go back, to the previous page and to the next page. Home returns one screen. Save and Reset currently do nothing. The native C++ client follows the login and listing requests used by kompy. Komoot may change these endpoints.
 
 To test in the companion T5 emulator, load the emulator binary and a FAT card image containing `SETTINGS.INI`, then enable simulated GPS and configure the emulator's network relay. The emulator and card-image tooling are maintained separately.
 
 ## Map data
 
 Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the Open Database License. Before public distribution, provide accessible attribution on the device. Vendored H3 license and notices are in `vendor/h3/`.
+
+## Fonts
+
+The menu uses Fira Sans Bold under the SIL Open Font License in `assets/fonts/OFL.txt`. The generated EPDiy headers are checked in. To regenerate them, install `freetype-py` in your Python environment and run `python3 tools/generate-fonts.py` after setup.

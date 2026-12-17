@@ -13,8 +13,8 @@ The [heading-up navigation notes](HEADING_UP.md) record the movement filter, scr
 - GPS movement changes the map view. The firmware reads saved tiles from the TF card and downloads ready tiles from the service. When the network is unavailable, previously saved tiles can still be drawn. An uncached area may remain blank until a tile is available.
 - In the emulator, click the GPS position map or use the arrow keys after **GPS ready**. Each arrow step moves 10 m. The device map updates after the e-paper refresh. The user observed that the latest standalone version draws faster; no physical timing benchmark has been made.
 
-- Home opens a full-screen menu below the status bar with **Save**, **Reset** and **Komoot**. Save and Reset are placeholders. Home returns from the menu to the map.
-- Komoot opens a paginated list of the five most recent planned routes, sorted by date descending. Each item shows its name, distance and elevation gain. Previous, Next and Back are touch controls. Home returns to the menu from the list. Long names wrap onto a second line when possible.
+- Home opens a full-screen menu below the status bar with a centered bold KoRoFo title, a full-width divider and spaced **Save**, **Reset** and **Komoot** buttons. Save and Reset are placeholders. Home returns from the menu to the map.
+- Komoot opens a paginated list of the five most recent planned routes, sorted by date descending. The centered bold Komoot Routes title sits above a full-width divider. Each item shows a smaller bold name and regular-weight distance and elevation in metres. Centered separators divide the items. The touch controls show `<--`, `<<` and `>>` for Back, Previous and Next. Home returns to the menu from the list. Long names wrap onto a second line when possible.
 - Komoot requests run in a background task over HTTPS. The firmware reads `KOMOOT_LOGIN` and `KOMOOT_PASSWORD` from the TF card. The native C++ client follows the same login and listing requests as the existing Python kompy prototype. A failed request shows a message and a Retry button. Route selection and following are future work.
 
 ## How we got here

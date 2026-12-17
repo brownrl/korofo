@@ -10,9 +10,9 @@ struct Rect {
                px < static_cast<unsigned>(x + w) && py < static_cast<unsigned>(y + h);
     }
 };
-constexpr Rect save = {24, 106, 492, 100};
-constexpr Rect reset = {24, 226, 492, 100};
-constexpr Rect komoot = {24, 366, 492, 100};
+constexpr Rect save = {24, 136, 492, 100};
+constexpr Rect reset = {24, 256, 492, 100};
+constexpr Rect komoot = {24, 396, 492, 100};
 constexpr Rect back = {24, 846, 130, 90};
 constexpr Rect previous = {166, 846, 202, 90};
 constexpr Rect next = {380, 846, 136, 90};

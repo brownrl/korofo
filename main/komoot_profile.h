@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstring>
+#include <string>
 
 // Komoot can add sport codes over time. Accept URL-safe lowercase codes.
 inline bool komoot_sport_valid(const char *sport)
@@ -16,11 +17,33 @@ inline bool komoot_visibility_valid(const char *value)
     return value && (!std::strcmp(value, "public") || !std::strcmp(value, "private") || !std::strcmp(value, "friends"));
 }
 
-inline const char *komoot_activity_title(const char *sport)
+constexpr size_t KOMOOT_ACTIVITY_NAME_SIZE = 96;
+
+inline bool komoot_activity_name_valid(const char *name)
 {
-    if (!std::strncmp(sport, "mtb", 3) || !std::strncmp(sport, "e_mtb", 5)) return "MTB ride";
-    if (!std::strcmp(sport, "racebike") || !std::strcmp(sport, "e_racebike")) return "Road ride";
-    if (!std::strcmp(sport, "touringbicycle") || !std::strcmp(sport, "e_touringbicycle") ||
-        !std::strcmp(sport, "citybike")) return "Bike ride";
-    return "Activity";
+    if (!name || !*name || std::strlen(name) >= KOMOOT_ACTIVITY_NAME_SIZE) return false;
+    for (const unsigned char *p = reinterpret_cast<const unsigned char *>(name); *p; ++p)
+        if (*p < 0x20 || *p == 0x7f) return false;
+    return true;
+}
+
+inline bool komoot_mtb_sport(const char *sport)
+{
+    return sport && (!std::strncmp(sport, "mtb", 3) || !std::strncmp(sport, "e_mtb", 5));
+}
+
+inline std::string gpx_xml_text(const std::string &text)
+{
+    std::string out;
+    for (char c : text) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&apos;"; break;
+            default: out += c;
+        }
+    }
+    return out;
 }

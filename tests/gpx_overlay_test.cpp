@@ -34,6 +34,16 @@ int main()
     assert(near(overlay.items[2].latitude, degrees(75), 1e-8));
     assert(overlay.has_endpoints && near(overlay.start.latitude, 0) && near(overlay.start.longitude, 0));
     assert(near(overlay.end.latitude, degrees(75), 1e-8));
+    assert(near(overlay.total_distance, 150));
+    assert(near(overlay.items[0].distance_from_start, 50));
+    assert(near(overlay.items[1].distance_from_start, 100));
+    auto progress = gpx_route_progress(overlay, degrees(25), degrees(75), false, true);
+    assert(progress.has_route && progress.on_route && near(progress.remaining, 50));
+    progress = gpx_route_progress(overlay, degrees(25), degrees(75), true, true);
+    assert(progress.on_route && near(progress.remaining, 100));
+    progress = gpx_route_progress(overlay, degrees(51), 0, false, true);
+    assert(progress.has_route && !progress.on_route);
+    assert(!gpx_route_progress(overlay, 0, 0, false, false).on_route);
     auto normal = gpx_route_endpoints(overlay, false);
     auto flipped = gpx_route_endpoints(overlay, true);
     assert(near(normal.start.latitude, overlay.start.latitude, 1e-12));
@@ -58,6 +68,35 @@ int main()
     assert(build("<gpx><rte><rtept lat='0' lon='0'/><rtept lat='0' lon='0.0001'/></rte></gpx>",
         overlay) == GpxOverlayResult::Ok);
     assert(!overlay.count && overlay.has_endpoints && near(overlay.end.longitude, 0.0001, 1e-9));
+    progress = gpx_route_progress(overlay, 0, 0, false, true);
+    assert(progress.on_route && near(progress.remaining, overlay.total_distance));
+    progress = gpx_route_progress(overlay, 0, 0.0001, true, true);
+    assert(progress.on_route && near(progress.remaining, overlay.total_distance));
+
+    // Disconnected segments contribute length without counting the gap.
+    std::snprintf(xml, sizeof(xml), "<gpx><trk><trkseg><trkpt lat='0' lon='0'/>"
+        "<trkpt lat='0' lon='%.12f'/></trkseg><trkseg>"
+        "<trkpt lat='0' lon='%.12f'/><trkpt lat='0' lon='%.12f'/></trkseg></trk></gpx>",
+        degrees(30), degrees(1000), degrees(1030));
+    assert(build(xml, overlay) == GpxOverlayResult::Ok);
+    assert(near(overlay.total_distance, 60) && overlay.anchor_count == 4);
+    progress = gpx_route_progress(overlay, 0, degrees(1000), false, true);
+    assert(progress.on_route && near(progress.remaining, 30));
+    progress = gpx_route_progress(overlay, 0, degrees(1000), true, true);
+    assert(progress.on_route && near(progress.remaining, 30));
+
+    // At a closed route's shared start/end, preserve progress across the finish.
+    std::snprintf(xml, sizeof(xml), "<gpx><rte><rtept lat='0' lon='0'/>"
+        "<rtept lat='0' lon='%.12f'/><rtept lat='0' lon='0'/></rte></gpx>", degrees(100));
+    assert(build(xml, overlay) == GpxOverlayResult::Ok && near(overlay.total_distance, 200));
+    progress = gpx_route_progress(overlay, 0, 0, false, true);
+    assert(progress.on_route && near(progress.remaining, 200));
+    progress = gpx_route_progress(overlay, 0, 0, true, true);
+    assert(progress.on_route && near(progress.remaining, 200));
+    progress = gpx_route_progress(overlay, 0, 0, false, true, 190);
+    assert(progress.on_route && near(progress.remaining, 0));
+    progress = gpx_route_progress(overlay, 0, 0, true, true, 10);
+    assert(progress.on_route && near(progress.remaining, 0));
 
     // Namespaces, comments and extensions must not introduce points.
     std::snprintf(xml, sizeof(xml),

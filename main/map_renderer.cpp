@@ -34,8 +34,8 @@ uint8_t *pixels = nullptr;
 EpdDisplay_t panel;
 bool first_refresh = true;
 double activity_km = 0;
+GpxRouteProgress route_progress = {};
 bool activity_can_save = false;
-char activity_message[80] = {};
 
 void rect(int x, int y, int w, int h, uint8_t color)
 {
@@ -265,6 +265,17 @@ void distance_bar()
     }
     int x = 12, y = MAP_BOTTOM + 1 + (BAR - 1 - (bottom - top)) / 2 - top;
     epd_write_string(&FiraSans_12, distance, &x, &y, pixels, &font);
+    if (route_progress.has_route) {
+        char route_distance[48];
+        if (route_progress.on_route)
+            snprintf(route_distance, sizeof(route_distance), "%.1f / %.1f KM",
+                     route_progress.remaining / 1000, route_progress.total / 1000);
+        else snprintf(route_distance, sizeof(route_distance), "- / %.1f KM", route_progress.total / 1000);
+        font.flags = EPD_DRAW_ALIGN_RIGHT;
+        x = WIDTH - 12;
+        y = MAP_BOTTOM + 1 + (BAR - 1 - (bottom - top)) / 2 - top;
+        epd_write_string(&FiraSans_12, route_distance, &x, &y, pixels, &font);
+    }
 }
 
 void status_bar(const KoRoFoStatus &s)
@@ -381,12 +392,13 @@ void renderer_status(const KoRoFoStatus &status)
     if (error != EPD_DRAW_SUCCESS) printf("KoRoFo status update failed (0x%x).\n", error);
 }
 
-void renderer_activity(double kilometres, bool can_save, const char *message)
+void renderer_activity(double kilometres, bool can_save)
 {
     activity_km = kilometres;
     activity_can_save = can_save;
-    snprintf(activity_message, sizeof(activity_message), "%s", message ? message : "");
 }
+
+void renderer_route_progress(const GpxRouteProgress &progress) { route_progress = progress; }
 
 void renderer_distance()
 {
@@ -528,7 +540,6 @@ void renderer_menu(const KoRoFoStatus &status)
         button(KoRoFoMenu::flip, "Flip", true, loaded->flipped);
         button(KoRoFoMenu::remove, "Remove");
     }
-    if (activity_message[0]) text(activity_message, 24, 760);
     refresh();
 }
 
@@ -561,7 +572,7 @@ void renderer_komoot(const KoRoFoStatus &status, const KomootPage &page, bool lo
     char number[32];
     snprintf(number, sizeof(number), "Page %u", page.page + 1);
     text(number, 24, 826);
-    button(KoRoFoMenu::back, "<--");
+    button(KoRoFoMenu::back, "X");
     button(KoRoFoMenu::previous, "<<", !loading && !downloading && !(download_error && download_error[0]) && page.page > 0);
     button(KoRoFoMenu::next, ">>", !loading && !downloading && !(download_error && download_error[0]) && !page.error[0] && page.has_next);
     refresh();

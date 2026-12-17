@@ -245,6 +245,7 @@ bool hardware_read_settings(KoRoFoSettings &settings)
 {
     settings = {};
     snprintf(settings.komoot_sport, sizeof(settings.komoot_sport), "%s", "mtb");
+    snprintf(settings.komoot_activity_name, sizeof(settings.komoot_activity_name), "%s", "MTB Ride");
     snprintf(settings.komoot_visibility, sizeof(settings.komoot_visibility), "%s", "public");
     snprintf(settings.timezone, sizeof(settings.timezone), "%s", "CET-1CEST,M3.5.0,M10.5.0/3");
     FILE *file = fopen("/sdcard/SETTINGS.INI", "r");
@@ -259,6 +260,10 @@ bool hardware_read_settings(KoRoFoSettings &settings)
         else if (strcmp(line, "OFFLINEMAPS_URL") == 0) snprintf(settings.maps_url, sizeof(settings.maps_url), "%s", value);
         else if (strcmp(line, "KOMOOT_LOGIN") == 0) snprintf(settings.komoot_login, sizeof(settings.komoot_login), "%s", value);
         else if (strcmp(line, "KOMOOT_PASSWORD") == 0) snprintf(settings.komoot_password, sizeof(settings.komoot_password), "%s", value);
+        else if (strcmp(line, "KOMOOT_ACTIVITY_NAME") == 0) {
+            if (komoot_activity_name_valid(value)) snprintf(settings.komoot_activity_name, sizeof(settings.komoot_activity_name), "%s", value);
+            else puts("KoRoFo: invalid KOMOOT_ACTIVITY_NAME; keeping default.");
+        }
         else if (strcmp(line, "KOMOOT_SPORT") == 0) {
             if (komoot_sport_valid(value)) snprintf(settings.komoot_sport, sizeof(settings.komoot_sport), "%s", value);
             else { snprintf(settings.komoot_sport, sizeof(settings.komoot_sport), "%s", "mtb"); puts("KoRoFo: invalid KOMOOT_SPORT; using mtb."); }

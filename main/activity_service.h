@@ -5,10 +5,9 @@
 struct ActivityStatus {
     double distance_metres;
     bool can_save, busy, ready;
-    char message[80];
 };
 
-bool activity_start(const char *sport);
+bool activity_start(const char *sport, const char *name);
 bool activity_submit_fix(const ActivityFix &fix);
 bool activity_request_save();
 bool activity_request_reset();

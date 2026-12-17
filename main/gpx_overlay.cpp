@@ -16,6 +16,7 @@ constexpr double EARTH = 6371008.8;
 constexpr double SPACING = 50.0;
 constexpr double DIRECTION_WINDOW = 10.0;
 constexpr size_t MAX_CHEVRONS = 65536;
+constexpr size_t MAX_ANCHORS = 131072;
 
 struct Position { double lat, lon; };
 
@@ -81,8 +82,10 @@ Position advance(Position a, double direction, double metres)
 struct Builder {
     GpxOverlay &overlay;
     size_t capacity = 0;
+    size_t anchor_capacity = 0;
     size_t legs = 0;
     bool previous_valid = false;
+    bool segment_started = false;
     Position previous = {};
     // Sample the track 10 m before and after each arrow to estimate its direction.
     enum class Event { Before, Arrow, After };
@@ -91,6 +94,19 @@ struct Builder {
     Position before = {};
     size_t pending = SIZE_MAX;
     GpxOverlayResult result = GpxOverlayResult::Ok;
+
+    void anchor(Position p)
+    {
+        if (overlay.anchor_count == MAX_ANCHORS) { result = GpxOverlayResult::TooLong; return; }
+        if (overlay.anchor_count == anchor_capacity) {
+            size_t next = anchor_capacity ? std::min(anchor_capacity * 2, MAX_ANCHORS) : 16;
+            auto memory = static_cast<GpxAnchor *>(resize(overlay.anchors, next * sizeof(GpxAnchor)));
+            if (!memory) { result = GpxOverlayResult::NoMemory; return; }
+            overlay.anchors = memory;
+            anchor_capacity = next;
+        }
+        overlay.anchors[overlay.anchor_count++] = {p.lat, p.lon, overlay.total_distance};
+    }
 
     void finish_direction(Position after)
     {
@@ -102,6 +118,8 @@ struct Builder {
     void break_segment()
     {
         if (previous_valid) finish_direction(previous);
+        if (segment_started) anchor(previous);
+        segment_started = false;
         previous_valid = false;
         event = Event::Before;
         remaining = SPACING - DIRECTION_WINDOW;
@@ -111,6 +129,11 @@ struct Builder {
         if (!previous_valid) { previous = p; previous_valid = true; return; }
         double length = distance(previous, p);
         if (length > 0) {
+            if (!segment_started) {
+                anchor(previous);
+                if (result != GpxOverlayResult::Ok) return;
+                segment_started = true;
+            }
             ++legs;
             if (!overlay.has_endpoints) {
                 overlay.start = {previous.lat, previous.lon};
@@ -135,7 +158,8 @@ struct Builder {
                         capacity = next;
                     }
                     pending = overlay.count;
-                    overlay.items[overlay.count++] = {at.lat, at.lon, static_cast<float>(direction)};
+                    overlay.items[overlay.count++] = {at.lat, at.lon, static_cast<float>(direction),
+                                                       overlay.total_distance + offset};
                     event = Event::After;
                     offset += DIRECTION_WINDOW;
                 } else {
@@ -145,6 +169,7 @@ struct Builder {
                 }
             }
             remaining = offset - length;
+            overlay.total_distance += length;
         }
         previous = p;
     }
@@ -198,7 +223,10 @@ GpxOverlayResult parse(std::string_view xml, bool track, Builder &builder)
         bool segment = track
             ? depth == 2 && local_name(stack[1]) == "trk" && local_name(name) == "trkseg"
             : depth == 1 && local_name(name) == "rte";
-        if (segment) builder.break_segment();
+        if (segment) {
+            builder.break_segment();
+            if (builder.result != GpxOverlayResult::Ok) return builder.result;
+        }
         double lat = 0, lon = 0;
         bool has_lat = false, has_lon = false, empty = false;
         while (true) {
@@ -238,13 +266,14 @@ GpxOverlayResult parse(std::string_view xml, bool track, Builder &builder)
     }
     if (!root_seen || depth) return GpxOverlayResult::Invalid;
     builder.break_segment();
-    return GpxOverlayResult::Ok;
+    return builder.result;
 }
 }
 
 void gpx_overlay_free(GpxOverlay &overlay)
 {
     std::free(overlay.items);
+    std::free(overlay.anchors);
     overlay = {};
 }
 
@@ -266,4 +295,55 @@ double gpx_chevron_screen_angle(double direction, double heading, bool flipped)
 {
     double angle = std::fmod(direction - heading + (flipped ? 180.0 : 0.0), 360.0);
     return angle < 0 ? angle + 360.0 : angle;
+}
+
+GpxRouteProgress gpx_route_progress(const GpxOverlay &overlay, double latitude,
+                                    double longitude, bool flipped, bool gps_fix, double previous_distance_from_start)
+{
+    GpxRouteProgress progress = {overlay.has_endpoints && overlay.total_distance > 0, false, 0,
+                                 overlay.total_distance};
+    if (!progress.has_route || !gps_fix || !std::isfinite(latitude) || !std::isfinite(longitude) ||
+        std::fabs(latitude) > 90 || std::fabs(longitude) > 180) return progress;
+
+    // Compare nearby samples cheaply in a local projection, then check the
+    // winning sample with the same great-circle distance used for the track.
+    double longitude_scale = std::cos(latitude * RAD);
+    double best = INFINITY, along = 0;
+    Position nearest = {};
+    auto consider = [&](double lat, double lon, double distance_from_start) {
+        double dlat = lat - latitude, dlon = lon - longitude;
+        if (dlon > 180) dlon -= 360;
+        else if (dlon < -180) dlon += 360;
+        double squared = dlat * dlat + (dlon * longitude_scale) * (dlon * longitude_scale);
+        // A loop may start and finish at the same coordinate. Resolve exact
+        // ties near the previous position, or at the travel start on first fix.
+        constexpr double tie_epsilon = 1e-17;
+        bool tied = std::fabs(squared - best) <= tie_epsilon;
+        bool preferred = flipped ? distance_from_start > along : distance_from_start < along;
+        if (previous_distance_from_start >= 0) {
+            double candidate_gap = std::fabs(distance_from_start - previous_distance_from_start);
+            double current_gap = std::fabs(along - previous_distance_from_start);
+            preferred = candidate_gap < current_gap - 0.001 ||
+                (std::fabs(candidate_gap - current_gap) <= 0.001 &&
+                 (flipped ? distance_from_start < along : distance_from_start > along));
+        }
+        if (!std::isfinite(best) || squared < best - tie_epsilon || (tied && preferred)) {
+            best = squared;
+            nearest = {lat, lon};
+            along = distance_from_start;
+        }
+    };
+    for (size_t i = 0; i < overlay.anchor_count; ++i) {
+        const auto &p = overlay.anchors[i];
+        consider(p.latitude, p.longitude, p.distance_from_start);
+    }
+    for (size_t i = 0; i < overlay.count; ++i) {
+        const auto &p = overlay.items[i];
+        consider(p.latitude, p.longitude, p.distance_from_start);
+    }
+    if (std::isfinite(best) && distance({latitude, longitude}, nearest) <= 50.0) {
+        progress.on_route = true;
+        progress.remaining = std::clamp(flipped ? along : overlay.total_distance - along, 0.0, overlay.total_distance);
+    }
+    return progress;
 }

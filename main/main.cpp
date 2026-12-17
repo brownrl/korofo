@@ -33,6 +33,13 @@ bool status_changed(const KoRoFoStatus &a, const KoRoFoStatus &b)
     return a.battery_percent != b.battery_percent || a.charging != b.charging ||
            a.usb_connected != b.usb_connected || wifi_level(a) != wifi_level(b) || gps_level(a) != gps_level(b);
 }
+
+bool route_display_changed(const GpxRouteProgress &a, const GpxRouteProgress &b)
+{
+    return a.has_route != b.has_route || (a.has_route &&
+        (a.on_route != b.on_route || std::lround(a.total / 100) != std::lround(b.total / 100) ||
+         (a.on_route && std::lround(a.remaining / 100) != std::lround(b.remaining / 100))));
+}
 }
 
 extern "C" void app_main()
@@ -79,7 +86,7 @@ extern "C" void app_main()
 
     if (!touch_input_init(korofo_i2c_bus())) puts("KoRoFo touch input unavailable.");
     if (!komoot_service_start(settings)) puts("KoRoFo Komoot service could not start.");
-    if (!activity_start(settings.komoot_sport)) puts("KoRoFo activity service could not start.");
+    if (!activity_start(settings.komoot_sport, settings.komoot_activity_name)) puts("KoRoFo activity service could not start.");
 
     char cell[20] = {};
     KoRoFoStatus last = hardware_status();
@@ -98,10 +105,14 @@ extern "C" void app_main()
     char download_error[80] = {};
     uint32_t request_id = 0;
     ActivityStatus activity = activity_status();
-    renderer_activity(activity.distance_metres / 1000, activity.can_save, activity.message);
+    renderer_activity(activity.distance_metres / 1000, activity.can_save);
     int64_t last_fix_us = -1;
     bool recording_fix = false;
     long drawn_tenths = 0;
+    GpxRouteProgress progress = {}, drawn_progress = {};
+    bool progress_dirty = true, progress_has_fix = false;
+    int64_t progress_fix_us = -1;
+    double previous_route_distance = -1;
     int64_t last_distance_refresh = esp_timer_get_time();
     auto request_download = [&]() {
         download_error[0] = 0;
@@ -133,10 +144,9 @@ extern "C" void app_main()
         KomootUploadResult upload;
         while (komoot_take_upload(upload)) activity_upload_result(upload.success, upload.message);
         ActivityStatus updated = activity_status();
-        if (screen == Screen::Menu && (updated.can_save != activity.can_save ||
-            strcmp(updated.message, activity.message) != 0)) screen_dirty = true;
+        if (screen == Screen::Menu && updated.can_save != activity.can_save) screen_dirty = true;
         activity = updated;
-        renderer_activity(activity.distance_metres / 1000, activity.can_save, activity.message);
+        renderer_activity(activity.distance_metres / 1000, activity.can_save);
         KoRoFoInput input;
         while (touch_input_take(input)) {
             if (input.home) {
@@ -150,9 +160,12 @@ extern "C" void app_main()
                 } else if (KoRoFoMenu::reset.contains(input.x, input.y)) {
                     if (activity_request_reset()) screen_dirty = true;
                 } else if (KoRoFoMenu::flip.contains(input.x, input.y) && loaded_route_toggle_flip()) {
+                    progress_dirty = true;
                     screen_dirty = true;
                 } else if (loaded_route() && KoRoFoMenu::remove.contains(input.x, input.y)) {
                     loaded_route_clear();
+                    previous_route_distance = -1;
+                    progress_dirty = true;
                     screen_dirty = true;
                 } else if (KoRoFoMenu::komoot.contains(input.x, input.y)) {
                     screen = Screen::Komoot;
@@ -191,6 +204,8 @@ extern "C" void app_main()
             if (screen == Screen::Komoot && downloading && download.request_id == request_id) {
                 downloading = false;
                 if (loaded_route_set(download)) {
+                    previous_route_distance = -1;
+                    progress_dirty = true;
                     screen = Screen::Menu;
                     printf("KoRoFo loaded a Komoot GPX (%u bytes).\n", static_cast<unsigned>(loaded_route()->size));
                 } else {
@@ -199,6 +214,18 @@ extern "C" void app_main()
                 screen_dirty = true;
             }
             komoot_release_download(download);
+        }
+        if (progress_dirty || current.gps_fix != progress_has_fix ||
+            (current.gps_fix && current.gps_fix_us != progress_fix_us)) {
+            const LoadedRoute *route = loaded_route();
+            progress = route ? gpx_route_progress(route->overlay, current.latitude, current.longitude,
+                                                   route->flipped, current.gps_fix, previous_route_distance) : GpxRouteProgress{};
+            if (route && progress.on_route)
+                previous_route_distance = route->flipped ? progress.remaining : progress.total - progress.remaining;
+            progress_has_fix = current.gps_fix;
+            progress_fix_us = current.gps_fix_us;
+            progress_dirty = false;
+            renderer_route_progress(progress);
         }
         char current_cell[20] = {};
         if (current.gps_fix && map_cell_at(current.latitude, current.longitude, current_cell, sizeof(current_cell))) {
@@ -229,6 +256,7 @@ extern "C" void app_main()
             last_status_refresh = esp_timer_get_time();
             last_distance_refresh = last_status_refresh;
             drawn_tenths = lround(activity.distance_metres / 100.0);
+            drawn_progress = progress;
             last_minute = time(nullptr) / 60;
             last = current;
         } else if (screen == Screen::Map && (force_map || (map_dirty && now - last_map_refresh >= 8000000))) {
@@ -243,6 +271,7 @@ extern "C" void app_main()
             last_map_refresh = last_status_refresh = esp_timer_get_time();
             last_distance_refresh = last_map_refresh;
             drawn_tenths = lround(activity.distance_metres / 100.0);
+            drawn_progress = progress;
             last_minute = time(nullptr) / 60;
             map_dirty = false;
             force_map = false;
@@ -256,9 +285,11 @@ extern "C" void app_main()
             last = current;
         }
         long tenths = lround(activity.distance_metres / 100.0);
-        if (tenths != drawn_tenths && now - last_distance_refresh >= 5000000) {
+        if ((tenths != drawn_tenths || route_display_changed(progress, drawn_progress)) &&
+            now - last_distance_refresh >= 5000000) {
             renderer_distance();
             drawn_tenths = tenths;
+            drawn_progress = progress;
             last_distance_refresh = esp_timer_get_time();
         }
         vTaskDelay(pdMS_TO_TICKS(500));

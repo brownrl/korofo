@@ -26,6 +26,7 @@ struct Request { RequestKind kind; unsigned page; uint32_t id; KomootRoute route
 QueueHandle_t requests = nullptr, results = nullptr, downloads = nullptr, uploads = nullptr;
 char login[192], password[192], username[192], token[256];
 char upload_sport[32] = "mtb", upload_visibility[8] = "public";
+char upload_name[KOMOOT_ACTIVITY_NAME_SIZE] = "MTB Ride";
 
 struct Body { char *data; size_t length, capacity; bool overflow; size_t limit; };
 
@@ -323,8 +324,8 @@ KomootUploadResult upload_activity(const char *path)
     }
     // Matches kompy upload_tour for a GPX completed activity.
     esp_http_client_config_t config = {};
-    char title[64], url[256];
-    encode_segment(komoot_activity_title(upload_sport), title, sizeof(title));
+    char title[sizeof(upload_name) * 3 + 1], url[512];
+    encode_segment(upload_name, title, sizeof(title));
     snprintf(url, sizeof(url), "https://api.komoot.de/v007/tours/?data_type=gpx&sport=%s&name=%s&status=%s",
              upload_sport, title, upload_visibility);
     config.url = url;
@@ -414,6 +415,7 @@ bool komoot_service_start(const KoRoFoSettings &settings)
     snprintf(login, sizeof(login), "%s", settings.komoot_login);
     snprintf(password, sizeof(password), "%s", settings.komoot_password);
     snprintf(upload_sport, sizeof(upload_sport), "%s", komoot_sport_valid(settings.komoot_sport) ? settings.komoot_sport : "mtb");
+    snprintf(upload_name, sizeof(upload_name), "%s", komoot_activity_name_valid(settings.komoot_activity_name) ? settings.komoot_activity_name : "MTB Ride");
     snprintf(upload_visibility, sizeof(upload_visibility), "%s", komoot_visibility_valid(settings.komoot_visibility) ? settings.komoot_visibility : "private");
     requests = xQueueCreate(4, sizeof(Request));
     results = xQueueCreate(1, sizeof(KomootPage));

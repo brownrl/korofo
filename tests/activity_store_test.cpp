@@ -28,7 +28,10 @@ int main()
     assert(!komoot_sport_valid("mtb&status=public") && !komoot_sport_valid(""));
     assert(komoot_visibility_valid("public") && komoot_visibility_valid("private") &&
            komoot_visibility_valid("friends") && !komoot_visibility_valid("unknown"));
-    assert(std::string(komoot_activity_title("racebike")) == "Road ride");
+    assert(komoot_mtb_sport("mtb") && komoot_mtb_sport("e_mtb_easy") && !komoot_mtb_sport("racebike"));
+    assert(komoot_activity_name_valid("Trail & Gravel <Ride>"));
+    assert(!komoot_activity_name_valid("") && !komoot_activity_name_valid("Bad\nName"));
+    assert(gpx_xml_text("Trail & Gravel <Ride> \"'") == "Trail &amp; Gravel &lt;Ride&gt; &quot;&apos;");
     char temporary[] = "/tmp/korofo-activity-XXXXXX";
     assert(mkdtemp(temporary));
     std::string dir = std::string(temporary) + "/ACTIVITIES";
@@ -50,7 +53,7 @@ int main()
     std::string first, second;
     assert(store.save(first));
     auto xml = read(first);
-    assert(xml.find("<name>MTB ride</name>") != std::string::npos);
+    assert(xml.find("<name>MTB Ride</name>") != std::string::npos);
     assert(xml.find("<type>mtb</type>") != std::string::npos);
     assert(xml.find("<ele>23.5</ele>") != std::string::npos);
     assert(xml.find("<time>") != std::string::npos);
@@ -71,13 +74,13 @@ int main()
     assert(repaired.reset() && !repaired.can_save() && repaired.point_count() == 0);
     assert(read(first) == xml);
     assert(!repaired.save(second));
-    ActivityStore road(dir.c_str(), "racebike");
+    ActivityStore road(dir.c_str(), "racebike", "Road & Gravel <Ride>");
     assert(road.open());
     for (int i = 0; i <= 101; ++i) assert(road.record(fix(i * 10, 1000 + i * 2000)));
     std::string road_path;
     assert(road.save(road_path));
     auto road_xml = read(road_path);
-    assert(road_xml.find("<name>Road ride</name>") != std::string::npos);
+    assert(road_xml.find("<name>Road &amp; Gravel &lt;Ride&gt;</name>") != std::string::npos);
     assert(road_xml.find("<type>racebike</type>") != std::string::npos);
     unlink(road_path.c_str());
     unlink(first.c_str());

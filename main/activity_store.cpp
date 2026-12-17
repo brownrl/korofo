@@ -78,8 +78,9 @@ bool utc_string(int64_t seconds, char *out, size_t capacity, const char *format)
 }
 }
 
-ActivityStore::ActivityStore(const char *directory, const char *sport)
-    : directory_(directory), sport_(komoot_sport_valid(sport) ? sport : "mtb") {}
+ActivityStore::ActivityStore(const char *directory, const char *sport, const char *name)
+    : directory_(directory), sport_(komoot_sport_valid(sport) ? sport : "mtb"),
+      name_(komoot_activity_name_valid(name) ? name : "MTB Ride") {}
 std::string ActivityStore::journal() const { return directory_ + "/ACTIVE.BIN"; }
 
 bool ActivityStore::open()
@@ -169,7 +170,7 @@ bool ActivityStore::save(std::string &path) const
     struct stat info;
     for (unsigned i = 0; i < 1000; ++i) {
         char name[64];
-        const char *prefix = !strcmp(komoot_activity_title(sport_.c_str()), "MTB ride") ? "MTB" : "RIDE";
+        const char *prefix = komoot_mtb_sport(sport_.c_str()) ? "MTB" : "RIDE";
         snprintf(name, sizeof(name), "/%s-%s-%03u.gpx", prefix, date, i);
         target = directory_ + name;
         if (stat(target.c_str(), &info) != 0 && errno == ENOENT) break;
@@ -181,9 +182,10 @@ bool ActivityStore::save(std::string &path) const
     if (!input) return false;
     FILE *output = fopen(temporary.c_str(), "wb");
     if (!output) { fclose(input); return false; }
+    const std::string escaped_name = gpx_xml_text(name_);
     bool ok = header(input) && fprintf(output, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<gpx version=\"1.1\" creator=\"KoRoFo\" xmlns=\"http://www.topografix.com/GPX/1/1\">"
-        "<trk><name>%s</name><type>%s</type>\n", komoot_activity_title(sport_.c_str()), sport_.c_str()) >= 0;
+        "<trk><name>%s</name><type>%s</type>\n", escaped_name.c_str(), sport_.c_str()) >= 0;
     bool in_segment = false;
     size_t written = 0;
     uint8_t bytes[RECORD];

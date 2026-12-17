@@ -12,6 +12,7 @@ int main()
     assert(komoot.contains(270, 350) && menu_divider_y < komoot.y);
     assert(komoot.y + komoot.h < route_top_y && route_top_y < route_bottom_y);
     assert(back.contains(80, 890) && previous.contains(270, 890) && next.contains(450, 890));
+    assert(back.y + back.h <= 960 - bar && previous.y + previous.h <= 960 - bar && next.y + next.h <= 960 - bar);
     assert(!back.contains(160, 890) && !previous.contains(160, 890));
     assert(flip.contains(24, 590) && flip.contains(263, 679));
     assert(remove.contains(276, 590) && remove.contains(515, 679));

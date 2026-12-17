@@ -13,6 +13,7 @@ struct KoRoFoSettings {
     char komoot_password[192];
     char komoot_sport[32];
     char komoot_visibility[8];
+    char komoot_activity_name[96];
 };
 
 struct KoRoFoStatus {

@@ -6,6 +6,7 @@ struct GpxChevron {
     double latitude;
     double longitude;
     float bearing;
+    double distance_from_start;
 };
 
 struct GpxPosition {
@@ -13,12 +14,29 @@ struct GpxPosition {
     double longitude;
 };
 
+struct GpxAnchor {
+    double latitude, longitude, distance_from_start;
+};
+
 struct GpxOverlay {
     GpxChevron *items;
     size_t count;
     GpxPosition start, end;
     bool has_endpoints;
+    GpxAnchor *anchors;
+    size_t anchor_count;
+    double total_distance;
 };
+
+struct GpxRouteProgress {
+    bool has_route, on_route;
+    double remaining, total;
+};
+
+// Match the GPS fix to the nearest 50 m sample or segment endpoint.
+GpxRouteProgress gpx_route_progress(const GpxOverlay &overlay, double latitude,
+                                    double longitude, bool flipped, bool gps_fix,
+                                    double previous_distance_from_start = -1);
 
 struct GpxEndpoints {
     GpxPosition start, end;

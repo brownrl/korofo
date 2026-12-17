@@ -14,7 +14,7 @@ struct ActivityFix {
 // The active journal is durable on the TF card. Saved GPX files are immutable.
 class ActivityStore {
 public:
-    explicit ActivityStore(const char *directory, const char *sport = "mtb");
+    explicit ActivityStore(const char *directory, const char *sport = "mtb", const char *name = "MTB Ride");
     bool open();
     void break_segment();
     bool record(const ActivityFix &fix);
@@ -27,6 +27,7 @@ public:
 private:
     std::string directory_;
     std::string sport_;
+    std::string name_;
     double distance_ = 0;
     size_t count_ = 0;
     bool new_segment_ = true;

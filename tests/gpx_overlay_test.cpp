@@ -34,6 +34,13 @@ int main()
     assert(near(overlay.items[2].latitude, degrees(75), 1e-8));
     assert(overlay.has_endpoints && near(overlay.start.latitude, 0) && near(overlay.start.longitude, 0));
     assert(near(overlay.end.latitude, degrees(75), 1e-8));
+    auto normal = gpx_route_endpoints(overlay, false);
+    auto flipped = gpx_route_endpoints(overlay, true);
+    assert(near(normal.start.latitude, overlay.start.latitude, 1e-12));
+    assert(near(normal.end.latitude, overlay.end.latitude, 1e-12));
+    assert(near(flipped.start.latitude, overlay.end.latitude, 1e-12));
+    assert(near(flipped.end.longitude, overlay.start.longitude, 1e-12));
+    assert(near(overlay.start.latitude, 0, 1e-12));
     assert(near(gpx_chevron_screen_angle(90, 30, false), 60));
     assert(near(gpx_chevron_screen_angle(90, 30, true), 240));
     assert(near(gpx_chevron_screen_angle(10, 350, false), 20));

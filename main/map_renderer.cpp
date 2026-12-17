@@ -169,7 +169,7 @@ void draw_route_chevrons(const KoRoFoStatus &status, const MapRotation &rotation
     }
     if (route->overlay.has_endpoints) {
         MapPoint start, end;
-        const auto &a = route->overlay.start, &b = route->overlay.end;
+        const auto [a, b] = gpx_route_endpoints(route->overlay, route->flipped);
         bool show_start = overlay_point(a.latitude, a.longitude, status, rotation, start);
         bool show_end = overlay_point(b.latitude, b.longitude, status, rotation, end);
         if (show_start) route_start_marker(start);

@@ -41,7 +41,7 @@ The [heading-up navigation notes](HEADING_UP.md) record the movement filter, scr
 - mbedTLS allocates its dynamic memory in PSRAM to leave internal RAM available for SD transfers and RSA verification. Certificate and hostname verification remain enabled. HTTPS failures report free and largest available internal and PSRAM blocks. PSRAM can contain TLS secrets, so review flash encryption and physical access risks before deploying beyond the personal prototype.
 - The map redraws after approximately 20 m of accepted movement, an 8-degree heading change, or a newly saved tile, with at least eight seconds between full map refreshes. The serial console reports the displayed heading. Status changes can update the top bar separately, at least five seconds apart. These are firmware thresholds, not guarantees of physical refresh time.
 - Selecting a Komoot route prepares bold black chevrons at 50 m intervals along its GPX track on the Komoot worker. They have a white border for visibility. Direction is calculated from samples up to 10 m before and after each chevron to reduce abrupt changes at individual GPX points. The source coordinates remain unchanged. Flip rotates each chevron 180 degrees without changing the GPX or its point order. Removing the route removes the overlay. Separate GPX track segments are not connected.
-- A small O marks the original GPX start and an X marks the original end. These remain fixed when Flip is enabled. When both endpoints coincide on screen, the X appears inside the O.
+- A small O marks the route start and an X marks the route end. Flip swaps their positions along with the chevron directions. When both endpoints coincide on screen, the X appears inside the O.
 
 The separate gpxtrack JavaScript project interpolates between original points at roughly 50 m spacing in `js/data/track-data-store.js` and derives arrow bearings from adjacent points in `js/map/track-renderer.js`. KoRoFo places arrows at cumulative 50 m distances and uses a short distance window for their bearings. Neither process smooths the original track geometry.
 
@@ -81,7 +81,7 @@ The revised menu and both Flip states were verified in the emulator on 17 Decemb
 
 11. The 17 December TLS smoke test used an empty emulator card at a public Brussels location. The firmware validated HTTPS certificates, downloaded and saved the requested tile and neighbors, and rendered 5,699 road segments. Stopping and booting the emulator again downloaded the tiles again because it reloads the original card image. Physical TF cards retain writes. The reported allocation failure still needs verification on the physical board with the new firmware.
 12. The 17 December emulator test loaded “The Classic” from Komoot near its starting point. The map displayed direction chevrons, and enabling Flip reversed them. Turning Flip off restored the original direction. Host tests cover 50 m spacing, turns, separate segments, route points, invalid coordinates and angle rotation. Both firmware profiles compiled. Physical display behavior remains untested.
-13. Check the bold chevrons and O/X endpoints with a loaded route. Flip should reverse only the chevrons. For a closed route, inspect the combined endpoint marker. Host tests cover the direction window and endpoints on short routes.
+13. Check the bold chevrons and O/X endpoints with a loaded route. Flip should reverse the chevrons and swap O/X. For a closed route, inspect the combined endpoint marker. Host tests cover the direction window and endpoints on short routes.
 
 ## Where to look
 

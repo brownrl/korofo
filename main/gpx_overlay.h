@@ -20,6 +20,15 @@ struct GpxOverlay {
     bool has_endpoints;
 };
 
+struct GpxEndpoints {
+    GpxPosition start, end;
+};
+
+inline GpxEndpoints gpx_route_endpoints(const GpxOverlay &overlay, bool flipped)
+{
+    return flipped ? GpxEndpoints{overlay.end, overlay.start} : GpxEndpoints{overlay.start, overlay.end};
+}
+
 enum class GpxOverlayResult { Ok, Invalid, NoTrack, TooLong, NoMemory };
 
 // Build once when the GPX is downloaded. The source GPX is never modified.

@@ -1,0 +1,391 @@
+#include "map_renderer.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+
+#include "epdiy.h"
+#include "firasans_12.h"
+#include "firasans_20.h"
+#include "menu_layout.h"
+#include "esp_heap_caps.h"
+#include "h3/h3api.h"
+#include "miniz.h"
+#include "map_cell.h"
+#include "map_navigation.h"
+#include "map_projection.h"
+#include "map_service.h"
+
+namespace {
+constexpr int WIDTH = 540, HEIGHT = 960, BAR = 38;
+constexpr float VIEW_WIDTH_METRES = 300.0f;
+constexpr double ANCHOR_X = WIDTH / 2.0;
+constexpr double ANCHOR_Y = BAR + (HEIGHT - BAR) * 2.0 / 3.0;
+constexpr uint8_t BLACK = 0x00, WHITE = 0xf0;
+EpdiyHighlevelState display;
+uint8_t *pixels = nullptr;
+EpdDisplay_t panel;
+bool first_refresh = true;
+
+void rect(int x, int y, int w, int h, uint8_t color)
+{
+    if (w <= 0 || h <= 0) return;
+    EpdRect area = {x, y, w, h};
+    epd_fill_rect(area, color, pixels);
+}
+
+void text(const char *value, int x, int y)
+{
+    EpdFontProperties font = epd_font_properties_default();
+    epd_write_string(&FiraSans_12, value, &x, &y, pixels, &font);
+}
+
+void refresh()
+{
+    epd_poweron();
+    if (first_refresh) epd_clear();
+    enum EpdDrawError error = epd_hl_update_screen(&display, first_refresh ? MODE_GL16 : MODE_DU,
+                                                   epd_ambient_temperature());
+    epd_poweroff();
+    if (error == EPD_DRAW_SUCCESS) first_refresh = false;
+    else printf("KoRoFo e-paper update failed (0x%x).\n", error);
+}
+
+uint16_t u16(const uint8_t *p) { return p[0] | (p[1] << 8); }
+int16_t i16(const uint8_t *p) { return static_cast<int16_t>(u16(p)); }
+int32_t i32(const uint8_t *p)
+{
+    return static_cast<int32_t>(uint32_t(p[0]) | (uint32_t(p[1]) << 8) |
+        (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24));
+}
+uint64_t u64(const uint8_t *p)
+{
+    uint64_t value = 0;
+    for (unsigned i = 0; i < 8; i++) value |= uint64_t(p[i]) << (8 * i);
+    return value;
+}
+
+int outcode(float x, float y)
+{
+    return (x < 0 ? 1 : x >= WIDTH ? 2 : 0) | (y < BAR ? 4 : y >= HEIGHT ? 8 : 0);
+}
+
+void map_line(float x0, float y0, float x1, float y1)
+{
+    for (int i = 0; i < 10; i++) {
+        int a = outcode(x0, y0), b = outcode(x1, y1);
+        if (!(a | b)) {
+            epd_draw_line(std::clamp<int>(lroundf(x0), 0, WIDTH-1), std::clamp<int>(lroundf(y0), BAR, HEIGHT-1),
+                          std::clamp<int>(lroundf(x1), 0, WIDTH-1), std::clamp<int>(lroundf(y1), BAR, HEIGHT-1), BLACK, pixels);
+            return;
+        }
+        if (a & b) return;
+        int code = a ? a : b;
+        float x, y;
+        if (code & 4) { y = BAR; x = x0 + (x1-x0) * (y-y0) / (y1-y0); }
+        else if (code & 8) { y = HEIGHT-1; x = x0 + (x1-x0) * (y-y0) / (y1-y0); }
+        else if (code & 1) { x = 0; y = y0 + (y1-y0) * (x-x0) / (x1-x0); }
+        else { x = WIDTH-1; y = y0 + (y1-y0) * (x-x0) / (x1-x0); }
+        if (code == a) { x0 = x; y0 = y; } else { x1 = x; y1 = y; }
+    }
+}
+
+unsigned draw_tile(H3Index cell, const KoRoFoStatus &status, const MapRotation &rotation)
+{
+    char id[20], path[128];
+    snprintf(id, sizeof(id), "%llx", static_cast<unsigned long long>(cell));
+    map_tile_path(id, path, sizeof(path));
+    FILE *file = fopen(path, "rb");
+    if (!file) return 0;
+    if (fseek(file, 0, SEEK_END) != 0) { fclose(file); return 0; }
+    long length = ftell(file);
+    if (length <= 0 || length > 512 * 1024 || fseek(file, 0, SEEK_SET) != 0) { fclose(file); return 0; }
+    auto compressed = static_cast<uint8_t *>(heap_caps_malloc(length, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!compressed) { fclose(file); return 0; }
+    size_t read = fread(compressed, 1, length, file);
+    fclose(file);
+    auto decoded = static_cast<uint8_t *>(heap_caps_malloc(1024 * 1024, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!decoded || read != static_cast<size_t>(length)) {
+        heap_caps_free(compressed); heap_caps_free(decoded); return 0;
+    }
+    // The miniz convenience function puts its large decompressor on the task stack.
+    auto inflater = static_cast<tinfl_decompressor *>(heap_caps_malloc(sizeof(tinfl_decompressor), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    size_t size = 1024 * 1024, input = length;
+    if (!inflater) { heap_caps_free(compressed); heap_caps_free(decoded); return 0; }
+    tinfl_init(inflater);
+    tinfl_status result = tinfl_decompress(inflater, compressed, &input, decoded, decoded, &size,
+        TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+    heap_caps_free(inflater);
+    heap_caps_free(compressed);
+    if (result != TINFL_STATUS_DONE || size < 23 || memcmp(decoded, "H3D2", 4) ||
+        decoded[4] != 7 || u64(decoded + 5) != cell) {
+        heap_caps_free(decoded); return 0;
+    }
+    double center_lat = i32(decoded + 13) / 10000000.0;
+    double center_lng = i32(decoded + 17) / 10000000.0;
+    if (fabs(center_lat) > 90 || fabs(center_lng) > 180) { heap_caps_free(decoded); return 0; }
+    MapPoint position = project_map_position(status.latitude, status.longitude, center_lat, center_lng);
+    constexpr double scale = WIDTH / VIEW_WIDTH_METRES;
+    size_t offset = 23;
+    unsigned drawn = 0;
+    for (unsigned segment = 0; segment < u16(decoded + 21); segment++) {
+        if (size - offset < 3) break;
+        unsigned count = u16(decoded + offset + 1);
+        offset += 3;
+        if (count > (size - offset) / 4) break;
+        int32_t x = 0, y = 0;
+        float previous_x = 0, previous_y = 0;
+        for (unsigned i = 0; i < count; i++) {
+            x += i16(decoded + offset); y += i16(decoded + offset + 2); offset += 4;
+            MapPoint screen = rotation.screen_point({x - position.x, y - position.y}, ANCHOR_X, ANCHOR_Y, scale);
+            float sx = screen.x, sy = screen.y;
+            if (i) map_line(previous_x, previous_y, sx, sy);
+            previous_x = sx; previous_y = sy;
+        }
+        if (count >= 2) drawn++;
+    }
+    heap_caps_free(decoded);
+    return drawn;
+}
+
+void bars(int x, int level)
+{
+    for (int i = 0; i < 4; i++) {
+        int height = 4 + i * 4;
+        rect(x + i * 7, 27 - height, 5, height, i < level ? BLACK : 0xb0);
+    }
+}
+
+void status_bar(const KoRoFoStatus &s)
+{
+    rect(0, 0, WIDTH, BAR, WHITE);
+    rect(0, BAR-1, WIDTH, 1, BLACK);
+    // Battery outline and terminal.
+    rect(8, 11, 29, 15, BLACK); rect(10, 13, 25, 11, WHITE); rect(37, 15, 3, 7, BLACK);
+    if (s.battery_percent >= 0) rect(11, 14, (23 * s.battery_percent) / 100, 9, BLACK);
+    char battery[12];
+    if (s.battery_percent >= 0) snprintf(battery, sizeof(battery), "%d%%", s.battery_percent);
+    else snprintf(battery, sizeof(battery), "--");
+    text(battery, 45, 26);
+    if (s.charging) {
+        for (int dx = 0; dx < 3; dx++) {
+            epd_draw_line(113 + dx, 6, 105 + dx, 19, BLACK, pixels);
+            epd_draw_line(105 + dx, 19, 114 + dx, 19, BLACK, pixels);
+            epd_draw_line(114 + dx, 19, 107 + dx, 32, BLACK, pixels);
+        }
+    } else if (s.usb_connected) text("USB", 104, 26);
+    char clock[8] = "--:--";
+    time_t now = time(nullptr);
+    tm local = {};
+    if (now > 1704067200 && localtime_r(&now, &local)) strftime(clock, sizeof(clock), "%H:%M", &local);
+    text(clock, 156, 26);
+    text("GPS", 267, 26);
+    int gps_level = s.gps_fix ? std::min(4, std::max(1, s.satellites / 3)) : 0;
+    bars(320, gps_level);
+    text("WiFi", 394, 26);
+    int wifi_level = !s.wifi_connected ? 0 : s.wifi_rssi >= -55 ? 4 : s.wifi_rssi >= -65 ? 3 : s.wifi_rssi >= -75 ? 2 : 1;
+    bars(451, wifi_level);
+}
+
+}
+
+bool renderer_init(i2c_master_bus_handle_t bus)
+{
+    if (!bus) return false;
+    const EpdI2cConfig i2c = {.bus_handle = bus};
+    const EpdInitConfig config = {.i2c = &i2c};
+    panel = ED047TC1;
+#ifdef KOROFO_EMULATOR
+    panel.bus_speed = 8;
+#else
+    panel.bus_speed = 17;
+#endif
+    epd_init_with_config(&epd_board_v7, &panel, EPD_LUT_64K, &config);
+    epd_set_vcom(1560);
+    epd_set_rotation(EPD_ROT_INVERTED_PORTRAIT);
+    display = epd_hl_init(nullptr);
+    pixels = epd_hl_get_framebuffer(&display);
+    return pixels && epd_rotated_display_width() == WIDTH && epd_rotated_display_height() == HEIGHT;
+}
+
+void renderer_message(const char *message)
+{
+    if (!pixels) return;
+    epd_hl_set_all_white(&display);
+    EpdFontProperties font = epd_font_properties_default();
+    font.flags = EPD_DRAW_ALIGN_CENTER;
+    int x = WIDTH / 2, y = HEIGHT / 2;
+    if (strcmp(message, "You must supply a TF card for this device to work") == 0) {
+        y -= 18;
+        epd_write_string(&FiraSans_12, "You must supply a TF card", &x, &y, pixels, &font);
+        x = WIDTH / 2; y += 36;
+        epd_write_string(&FiraSans_12, "for this device to work", &x, &y, pixels, &font);
+    } else {
+        epd_write_string(&FiraSans_12, message, &x, &y, pixels, &font);
+    }
+    refresh();
+}
+
+void renderer_map(const KoRoFoStatus &status, const char *cell, double heading)
+{
+    if (!pixels) return;
+    epd_hl_set_all_white(&display);
+    unsigned segments = 0;
+    const MapRotation rotation(heading);
+    if (status.gps_fix && cell && *cell) {
+        H3Index cells[7] = {};
+        H3Index origin = strtoull(cell, nullptr, 16);
+        if (gridDisk(origin, 1, cells) == E_SUCCESS) {
+            for (H3Index index : cells) {
+                if (!index) continue;
+                LatLng center;
+                if (cellToLatLng(index, &center) != E_SUCCESS) continue;
+                constexpr double degrees = 57.29577951308232;
+                MapPoint distance = project_map_position(center.lat * degrees, center.lng * degrees,
+                                                         status.latitude, status.longitude);
+                if (hypot(distance.x, distance.y) <= 2500) segments += draw_tile(index, status, rotation);
+            }
+        }
+        // The GPS position is at the triangle's centroid. The map rotates
+        // beneath it, so its tip always points in the direction of travel.
+        const int x = lround(ANCHOR_X), y = lround(ANCHOR_Y);
+        epd_fill_triangle(x, y-18, x-10, y+9, x+10, y+9, BLACK, pixels);
+    }
+    status_bar(status);
+    printf("KoRoFo map rendered: %u road segments in cached tiles, heading %.1f deg.\n", segments, heading);
+    refresh();
+}
+
+void renderer_status(const KoRoFoStatus &status)
+{
+    if (!pixels || first_refresh) return;
+    status_bar(status);
+    EpdRect area = {0, 0, WIDTH, BAR};
+    epd_poweron();
+    enum EpdDrawError error = epd_hl_update_area(&display, MODE_DU, epd_ambient_temperature(), area);
+    epd_poweroff();
+    if (error != EPD_DRAW_SUCCESS) printf("KoRoFo status update failed (0x%x).\n", error);
+}
+
+namespace {
+void label(const char *value, int x, int y)
+{
+    EpdFontProperties font = epd_font_properties_default();
+    epd_write_string(&FiraSans_20, value, &x, &y, pixels, &font);
+}
+
+void button(KoRoFoMenu::Rect box, const char *value, bool enabled = true)
+{
+    uint8_t border = enabled ? BLACK : 0xb0;
+    rect(box.x, box.y, box.w, 2, border);
+    rect(box.x, box.y + box.h - 2, box.w, 2, border);
+    rect(box.x, box.y, 2, box.h, border);
+    rect(box.x + box.w - 2, box.y, 2, box.h, border);
+    EpdFontProperties font = epd_font_properties_default();
+    font.flags = EPD_DRAW_ALIGN_CENTER;
+    int x = box.x + box.w / 2, y = box.y + box.h / 2 + 8;
+    epd_write_string(&FiraSans_20, value, &x, &y, pixels, &font);
+}
+
+int label_width(const char *value)
+{
+    EpdFontProperties font = epd_font_properties_default();
+    int x = 0, y = 0, x1, y1, width, height;
+    epd_get_text_bounds(&FiraSans_20, value, &x, &y, &x1, &y1, &width, &height, &font);
+    return width;
+}
+
+size_t previous_character(const char *value, size_t length)
+{
+    if (!length) return 0;
+    --length;
+    while (length && (static_cast<unsigned char>(value[length]) & 0xc0) == 0x80) --length;
+    return length;
+}
+
+void route_name(const char *name, int x, int y, int width)
+{
+    char line[136];
+    snprintf(line, sizeof(line), "%s", name);
+    if (label_width(line) <= width) { label(line, x, y); return; }
+
+    size_t split = strlen(line);
+    while (split && label_width(line) > width) {
+        split = previous_character(line, split);
+        line[split] = 0;
+    }
+    // Prefer a word boundary near the end of the first line.
+    size_t word = split;
+    while (word > split * 2 / 3 && name[word] != ' ') --word;
+    if (word > split * 2 / 3) { split = word; line[split] = 0; }
+    label(line, x, y);
+    const char *rest = name + split;
+    while (*rest == ' ') ++rest;
+    snprintf(line, sizeof(line), "%s", rest);
+    if (label_width(line) > width) {
+        size_t length = strlen(line);
+        while (length) {
+            length = previous_character(line, length);
+            memcpy(line + length, "...", 4);
+            if (label_width(line) <= width) break;
+            line[length] = 0;
+        }
+    }
+    label(line, x, y + 34);
+}
+
+void page_start(const KoRoFoStatus &status, const char *title)
+{
+    epd_hl_set_all_white(&display);
+    status_bar(status);
+    label(title, 24, 80);
+}
+}
+
+void renderer_menu(const KoRoFoStatus &status)
+{
+    if (!pixels) return;
+    page_start(status, "KoRoFo");
+    button(KoRoFoMenu::save, "Save");
+    button(KoRoFoMenu::reset, "Reset");
+    button(KoRoFoMenu::komoot, "Komoot");
+    refresh();
+}
+
+void renderer_komoot(const KoRoFoStatus &status, const KomootPage &page, bool loading)
+{
+    if (!pixels) return;
+    page_start(status, "Komoot planned routes");
+    if (loading) {
+        label("Loading routes...", 24, 160);
+    } else if (page.error[0]) {
+        // Use the smaller font for longer messages.
+        text(page.error, 24, 160);
+        button(KoRoFoMenu::retry, "Retry");
+    } else if (!page.count) {
+        label("No planned routes found.", 24, 160);
+    } else {
+        for (unsigned i = 0; i < page.count; ++i) {
+            int y = 112 + i * 140;
+            route_name(page.routes[i].name, 24, y + 22, 492);
+            char details[96], distance[32], elevation[32];
+            if (page.routes[i].has_distance) snprintf(distance, sizeof(distance), "%.1f km", page.routes[i].distance_km);
+            else snprintf(distance, sizeof(distance), "-- km");
+            if (page.routes[i].has_elevation) snprintf(elevation, sizeof(elevation), "%.0f m gain", page.routes[i].elevation_m);
+            else snprintf(elevation, sizeof(elevation), "-- m gain");
+            snprintf(details, sizeof(details), "%s    %s", distance, elevation);
+            label(details, 24, y + 96);
+            rect(24, y + 124, 492, 1, 0xb0);
+        }
+    }
+    char number[32];
+    snprintf(number, sizeof(number), "Page %u", page.page + 1);
+    text(number, 24, 826);
+    button(KoRoFoMenu::back, "Back");
+    button(KoRoFoMenu::previous, "Previous", !loading && page.page > 0);
+    button(KoRoFoMenu::next, "Next", !loading && !page.error[0] && page.has_next);
+    refresh();
+}

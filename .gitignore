@@ -1,0 +1,11 @@
+/build/
+/.toolchain/
+/sdkconfig
+/sdkconfig.old
+/.env
+/.env.*
+/SETTINGS.INI
+**/SETTINGS.INI
+*.bin
+*.img
+.DS_Store

@@ -1,0 +1,5 @@
+WIFI_NETWORK="your-network"
+WIFI_PASSWORD="your-password"
+OFFLINEMAPS_URL="https://your-offline-maps-service.example"
+KOMOOT_LOGIN="your-komoot-email"
+KOMOOT_PASSWORD="your-komoot-password"

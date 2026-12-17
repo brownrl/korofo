@@ -1,0 +1,2 @@
+# Patch context lines must retain their leading space.
+*.patch whitespace=-blank-at-eol,-blank-at-eof

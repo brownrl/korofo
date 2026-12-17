@@ -1,0 +1,34 @@
+#pragma once
+
+#include <cstddef>
+#include "driver/i2c_master.h"
+
+struct KoRoFoSettings {
+    char ssid[33];
+    char password[65];
+    char maps_url[256];
+    char timezone[80];
+    char komoot_login[192];
+    char komoot_password[192];
+};
+
+struct KoRoFoStatus {
+    bool gps_fix;
+    double latitude;
+    double longitude;
+    int satellites;
+    int battery_percent;
+    bool charging;
+    bool usb_connected;
+    bool wifi_connected;
+    int wifi_rssi;
+};
+
+bool hardware_init_bus();
+i2c_master_bus_handle_t korofo_i2c_bus();
+bool hardware_mount_card();
+bool hardware_read_settings(KoRoFoSettings &settings);
+bool hardware_start_gps();
+void hardware_start_wifi(const KoRoFoSettings &settings);
+KoRoFoStatus hardware_status();
+void hardware_set_clock_from_rtc();

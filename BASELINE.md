@@ -1,0 +1,79 @@
+# KoRoFo working baseline
+
+Updated 17 December 2026. The [previous map baseline](BASELINE_2026-12-17.md) preserves the state before the Home menu and Komoot list. This is the minimum working experience to preserve as KoRoFo and the offline map service evolve. The emulator has demonstrated the full map flow. The physical-board image compiles, but the firmware has not yet been verified on a real T5.
+
+The [heading-up navigation notes](HEADING_UP.md) record the movement filter, screen layout, emulator results and remaining hardware checks.
+
+## What works today
+
+- Standalone ESP-IDF firmware boots straight into the map on the LilyGO T5 E-Paper S3 Pro H752-01. There is no factory menu to enter. The factory-based prototypes remain available separately.
+- The white view is 300 m wide. Roads and paths appear as simple single lines. A filled, elongated black triangle marks the GPS position one-third of the map height above the bottom. Its tip points up as the map turns to keep the direction of travel up. There are no building or garden outlines, points of interest, street names, or debug text on the map.
+- The top bar shows battery percentage, charging or USB state, local time, GPS signal bars and Wi-Fi signal bars. Debug information goes to the serial console. The map has no bottom-left label.
+- The firmware mounts the TF card, reads its Wi-Fi and service settings, starts GPS and connects Wi-Fi. A missing card displays “You must supply a TF card for this device to work” and retries mounting. Missing settings show a configuration message.
+- GPS movement changes the map view. The firmware reads saved tiles from the TF card and downloads ready tiles from the service. When the network is unavailable, previously saved tiles can still be drawn. An uncached area may remain blank until a tile is available.
+- In the emulator, click the GPS position map or use the arrow keys after **GPS ready**. Each arrow step moves 10 m. The device map updates after the e-paper refresh. The user observed that the latest standalone version draws faster; no physical timing benchmark has been made.
+
+- Home opens a full-screen menu below the status bar with **Save**, **Reset** and **Komoot**. Save and Reset are placeholders. Home returns from the menu to the map.
+- Komoot opens a paginated list of the five most recent planned routes, sorted by date descending. Each item shows its name, distance and elevation gain. Previous, Next and Back are touch controls. Home returns to the menu from the list. Long names wrap onto a second line when possible.
+- Komoot requests run in a background task over HTTPS. The firmware reads `KOMOOT_LOGIN` and `KOMOOT_PASSWORD` from the TF card. The native C++ client follows the same login and listing requests as the existing Python kompy prototype. A failed request shows a message and a Retry button. Route selection and following are future work.
+
+## How we got here
+
+1. The early LilyGO factory-based apps proved that the emulator could run ESP32-S3 firmware, drive the panel, read the TF card and receive simulated GPS. The Offline Maps screen proved the HTTPS, tile download and drawing path.
+2. The Laravel service was designed around small H3 resolution 7 cells. Resolution sets the geographic size of a stored cell. Screen zoom and road detail are separate choices. A center cell and its immediate neighbors are useful for warming the cache ahead of a cyclist.
+3. Dense map output initially looked like an engineering drawing. The service now selects road and path highway classes, excludes areas and tagged sidewalks and crossings, simplifies geometry, and sends line segments. This keeps buildings, gardens and other unrelated shapes out of the map.
+4. The standalone KoRoFo firmware replaced the factory UI for this experience. It owns startup, status, GPS, Wi-Fi, TF storage and rendering. The first live test exposed missing FAT long-filename support and a decompression stack overflow. Long filenames are enabled and the large decompressor is allocated in external RAM.
+5. The status bar was refined after the first successful render. The charging bolt is thicker and farther right, and the GPS bars have extra spacing. The bottom-left attribution was removed from the map at the user's request. Map data credit remains in the README. Public distribution needs a review of [OSM attribution guidance](https://osmfoundation.org/wiki/Licence/Attribution_Guidelines) and an accessible attribution mechanism.
+
+## Map and service contract
+
+- The device computes the H3 resolution 7 index from latitude and longitude using the vendored H3 C library. It requests `GET /map?lat=...&lng=...` on entering a different cell. The service returns metadata for the requested cell and its immediate neighbors.
+- Laravel stores cell and batch metadata in PostgreSQL and tile objects on its configured filesystem. A request can queue missing or expired cells in its own neighbor ring. Separate requests are not merged. The worker groups that request's eligible cells into an Overpass query and clips geometry into individual files. It does not recursively expand the ring.
+- The service defaults to two years of freshness. The public object key is deterministic, `tiles/<H3-index>.h3d.zlib`, and is overwritten when that cell is regenerated. Keep the Overpass key on the server. The worker streams the XML response through `XMLReader` and removes the temporary response file after parsing to reduce memory use.
+- Keep the service's Overpass requests serialized and respect provider backoff. The device limits map API calls to ten per minute. Ready responses use HTTP 200, pending responses 202, and deferred failures may use 503. KoRoFo retries 202 after five seconds, uses a valid 503 retry hint when supplied, and otherwise backs off for 60 seconds.
+- Tiles use `H3D2+zlib`. The header contains the resolution, H3 index, cell center coordinates and segment count. Segments carry a class and signed, delta-encoded metre coordinates. The device decodes them using the same local projection as the builder. Keep the encoder and decoder in sync.
+- Ready tile URLs point to deterministic object names. The device verifies size and SHA-256, then saves files under `/MAPS/TILES/<first-six-H3-digits>/<remaining-digits>.h3d.zlib`. It also downloads ready neighbors from the response. A temporary file protects the local cache during download.
+- The renderer uses the requested cell and its immediate neighbors when available. Navigation accumulates movement in 6 m samples. Two consecutive displacement bearings within 45 degrees establish a heading and advance the map position. Later changes are smoothed across the shortest angle, with a 3-degree dead band. The last heading is held while stationary. A GPS reacquisition or relocation over 250 m starts north-up until a heading is established.
+- The map redraws after approximately 20 m of accepted movement, an 8-degree heading change, or a newly saved tile, with at least eight seconds between full map refreshes. The serial console reports the displayed heading. Status changes can update the top bar separately, at least five seconds apart. These are firmware thresholds, not guarantees of physical refresh time.
+
+## Build and reproduce
+
+Run from the repository root. Install ESP-IDF and EPDiy with `./setup.sh` first.
+
+```sh
+./build.sh emulator
+./build.sh device
+./test.sh
+```
+
+The merged images are written to `build/emulator/korofo-emulator.bin` and `build/device/korofo-device.bin`. The emulator profile uses an 8 MHz display clock and the device profile uses 17 MHz. The configuration enables a 64-byte data-cache line, 240 MHz CPU, PSRAM and FAT long filenames. Emulator timing and panel appearance are approximate.
+
+The companion T5 emulator can load the emulator image with a TF card containing `SETTINGS.INI`. Enable simulated GPS and configure its network relay to test online requests. Keep credentials and relay tokens out of source control and logs. See the [README](README.md) for configuration.
+
+## Regression checklist
+
+Use this checklist when changing the firmware, tile format, service or emulator. Keep a working build available while experimenting.
+
+1. Build both profiles. Run `./test.sh` for projection, navigation, H3 coordinates, request limits and menu layout. The companion emulator has its own JavaScript tests.
+2. Boot with a card and network relay. Confirm the map appears without opening a factory menu. Check the status bar and ensure no diagnostic text or bottom-left label appears over the map.
+3. Wait for GPS and the requested cell to load. Confirm the serial console reports the cell, saved tile and rendered road segments. Verify neighboring tiles are saved when ready.
+4. Move the simulated GPS in a straight line using repeated arrow steps, then turn. Confirm the serial heading changes, the road view rotates, and the marker stays in the lower third. Hold still and check that the heading stays fixed. Cross a cell boundary and confirm the new cell is requested and saved tiles are reused when returning.
+5. Test a cold cell and check pending retries and the request limit. Check that the existing map stays usable while a new tile downloads. With a saved tile, disconnect the network and confirm it can still be drawn.
+6. Boot without a card and confirm the exact missing-card message. With USB power toggled, verify the charging indicator and status bar. Check the console for crashes, stack overflows and display errors.
+
+The current host tests and emulator cover digital behavior. Check display quality, real GPS reception, power use, charging and refresh speed on the physical board when it is available. Komoot route following and overview zoom remain future work.
+
+7. Press Home from the map. Confirm Save and Reset do nothing, and open Komoot. With a configured card and network relay, verify five routes, their distances and gains, Next and Previous, and return to the menu and map. Check the missing-credentials or network-error message and Retry.
+8. The 17 December emulator test loaded live Komoot pages 1 and 2, returned to page 1, and returned to the menu and map. A separate offline run showed the connection error and Retry. An isolated card with seven cached tiles confirmed that Save and Reset leave the menu open and Home restores the road lines. Both firmware profiles compiled, and the host and emulator JavaScript tests passed. Real touch, Home behavior, HTTPS memory use and display timing still need hardware verification.
+
+## Where to look
+
+- [Startup and refresh policy](main/main.cpp)
+- [Board initialization, GPS, Wi-Fi and TF card](main/hardware.cpp)
+- [Tile requests, cache and retry handling](main/map_service.cpp)
+- [Map drawing and status bar](main/map_renderer.cpp)
+- [Home menu layout and touch hit areas](main/menu_layout.h)
+- [Touch and Home input](main/touch_input.cpp) and [Komoot requests](main/komoot_service.cpp)
+- [Movement filtering and rotation](main/map_navigation.h)
+- [Laravel cell service](https://github.com/brownrl/offlinemaps/blob/main/app/Services/H3/MapCellService.php) and [tile builder](https://github.com/brownrl/offlinemaps/blob/main/app/Services/H3/MapTileBuilder.php)
+- [H3D2 encoder](https://github.com/brownrl/offlinemaps/blob/main/app/Services/H3/H3TileEncoder.php) and [batch job](https://github.com/brownrl/offlinemaps/blob/main/app/Jobs/ProcessH3Batch.php)

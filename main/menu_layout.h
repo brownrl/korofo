@@ -1,0 +1,20 @@
+#pragma once
+
+// Shared by the renderer and touch hit testing, in portrait screen pixels.
+namespace KoRoFoMenu {
+constexpr int bar = 38;
+struct Rect {
+    int x, y, w, h;
+    bool contains(unsigned px, unsigned py) const {
+        return px >= static_cast<unsigned>(x) && py >= static_cast<unsigned>(y) &&
+               px < static_cast<unsigned>(x + w) && py < static_cast<unsigned>(y + h);
+    }
+};
+constexpr Rect save = {24, 106, 492, 100};
+constexpr Rect reset = {24, 226, 492, 100};
+constexpr Rect komoot = {24, 366, 492, 100};
+constexpr Rect back = {24, 846, 130, 90};
+constexpr Rect previous = {166, 846, 202, 90};
+constexpr Rect next = {380, 846, 136, 90};
+constexpr Rect retry = {170, 590, 200, 80};
+}

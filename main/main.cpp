@@ -1,0 +1,189 @@
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "hardware.h"
+#include "map_cell.h"
+#include "map_navigation.h"
+#include "map_projection.h"
+#include "map_renderer.h"
+#include "map_service.h"
+#include "komoot_service.h"
+#include "menu_layout.h"
+#include "touch_input.h"
+
+namespace {
+enum class Screen { Map, Menu, Komoot };
+
+bool status_changed(const KoRoFoStatus &a, const KoRoFoStatus &b)
+{
+    auto wifi_level = [](const KoRoFoStatus &s) {
+        return !s.wifi_connected ? 0 : s.wifi_rssi >= -55 ? 4 : s.wifi_rssi >= -65 ? 3 : s.wifi_rssi >= -75 ? 2 : 1;
+    };
+    auto gps_level = [](const KoRoFoStatus &s) {
+        return s.gps_fix ? fmin(4, fmax(1, s.satellites / 3)) : 0;
+    };
+    return a.battery_percent != b.battery_percent || a.charging != b.charging ||
+           a.usb_connected != b.usb_connected || wifi_level(a) != wifi_level(b) || gps_level(a) != gps_level(b);
+}
+}
+
+extern "C" void app_main()
+{
+    puts("KoRoFo starting.");
+    if (!hardware_init_bus()) {
+        puts("KoRoFo: board I2C or power expander unavailable.");
+        return;
+    }
+    if (!renderer_init(korofo_i2c_bus())) {
+        puts("KoRoFo: display initialization failed.");
+        return;
+    }
+    hardware_set_clock_from_rtc();
+
+    bool warned = false;
+    while (!hardware_mount_card()) {
+        if (!warned) {
+            renderer_message("You must supply a TF card for this device to work");
+            warned = true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+
+    KoRoFoSettings settings;
+    if (!hardware_read_settings(settings)) {
+        puts("KoRoFo: Wi-Fi or OFFLINEMAPS_URL is missing in SETTINGS.INI.");
+        renderer_message("Configure Wi-Fi and the map URL in SETTINGS.INI");
+        return;
+    }
+    setenv("TZ", settings.timezone, 1);
+    tzset();
+    if (!hardware_start_gps()) {
+        puts("KoRoFo: GPS initialization failed.");
+        renderer_message("GPS could not be started");
+        return;
+    }
+    hardware_start_wifi(settings);
+    if (!map_service_start(settings)) {
+        puts("KoRoFo: map service could not start.");
+        renderer_message("Map service could not be started");
+        return;
+    }
+
+    if (!touch_input_init(korofo_i2c_bus())) puts("KoRoFo touch input unavailable.");
+    if (!komoot_service_start(settings)) puts("KoRoFo Komoot service could not start.");
+
+    char cell[20] = {};
+    KoRoFoStatus last = hardware_status();
+    KoRoFoStatus drawn = last;
+    MapNavigation navigation;
+    double drawn_heading = 0;
+    unsigned revision = map_service_revision();
+    time_t last_minute = time(nullptr) / 60;
+    int64_t last_map_refresh = esp_timer_get_time();
+    int64_t last_status_refresh = last_map_refresh;
+    bool map_dirty = false;
+    bool screen_dirty = false, force_map = false, loading = false;
+    Screen screen = Screen::Map;
+    KomootPage page = {};
+    uint32_t request_id = 0;
+    auto request_page = [&](unsigned number) {
+        page = {};
+        page.page = number;
+        loading = komoot_request_page(number, ++request_id);
+        if (!loading) snprintf(page.error, sizeof(page.error), "Komoot service unavailable.");
+        screen_dirty = true;
+    };
+    renderer_map(last, nullptr, drawn_heading);
+
+    while (true) {
+        KoRoFoStatus current = hardware_status();
+        int64_t now = esp_timer_get_time();
+        KoRoFoInput input;
+        while (touch_input_take(input)) {
+            if (input.home) {
+                if (screen == Screen::Map) screen = Screen::Menu;
+                else if (screen == Screen::Komoot) { screen = Screen::Menu; ++request_id; }
+                else { screen = Screen::Map; force_map = true; }
+                screen_dirty = true;
+            } else if (input.touch && screen == Screen::Menu) {
+                // Save and Reset are placeholders for now.
+                if (KoRoFoMenu::komoot.contains(input.x, input.y)) {
+                    screen = Screen::Komoot;
+                    request_page(0);
+                }
+            } else if (input.touch && screen == Screen::Komoot) {
+                if (KoRoFoMenu::back.contains(input.x, input.y)) {
+                    screen = Screen::Menu; ++request_id; screen_dirty = true;
+                } else if (!loading && page.error[0] && KoRoFoMenu::retry.contains(input.x, input.y)) {
+                    request_page(page.page);
+                } else if (!loading && KoRoFoMenu::previous.contains(input.x, input.y) && page.page > 0) {
+                    request_page(page.page - 1);
+                } else if (!loading && !page.error[0] && page.has_next && KoRoFoMenu::next.contains(input.x, input.y)) {
+                    request_page(page.page + 1);
+                }
+            }
+        }
+        KomootPage result;
+        if (komoot_take_page(result) && screen == Screen::Komoot && result.request_id == request_id) {
+            page = result; loading = false; screen_dirty = true;
+        }
+        char current_cell[20] = {};
+        if (current.gps_fix && map_cell_at(current.latitude, current.longitude, current_cell, sizeof(current_cell))) {
+            navigation.update(current.latitude, current.longitude);
+            if (strcmp(cell, current_cell) != 0) {
+                snprintf(cell, sizeof(cell), "%s", current_cell);
+                printf("KoRoFo entered H3 cell %s.\n", cell);
+                map_service_request(current.latitude, current.longitude, cell);
+                map_dirty = true;
+            }
+            MapPoint movement = project_map_position(navigation.latitude, navigation.longitude, drawn.latitude, drawn.longitude);
+            if (!drawn.gps_fix || hypot(movement.x, movement.y) >= 20 ||
+                std::fabs(map_bearing_difference(navigation.heading, drawn_heading)) >= 8) map_dirty = true;
+        } else {
+            navigation.reset();
+            if (cell[0]) {
+                cell[0] = 0;
+                map_dirty = true;
+            }
+        }
+
+        unsigned current_revision = map_service_revision();
+        if (current_revision != revision) { revision = current_revision; map_dirty = true; }
+        if (screen_dirty && screen != Screen::Map) {
+            if (screen == Screen::Menu) renderer_menu(current);
+            else renderer_komoot(current, page, loading);
+            screen_dirty = false;
+            last_status_refresh = esp_timer_get_time();
+            last_minute = time(nullptr) / 60;
+            last = current;
+        } else if (screen == Screen::Map && (force_map || (map_dirty && now - last_map_refresh >= 8000000))) {
+            KoRoFoStatus view = current;
+            if (navigation.initialized) {
+                view.latitude = navigation.latitude;
+                view.longitude = navigation.longitude;
+            }
+            drawn_heading = navigation.heading;
+            renderer_map(view, cell, drawn_heading);
+            drawn = view;
+            last_map_refresh = last_status_refresh = esp_timer_get_time();
+            last_minute = time(nullptr) / 60;
+            map_dirty = false;
+            force_map = false;
+            screen_dirty = false;
+            last = current;
+        } else if ((status_changed(current, last) || time(nullptr) / 60 != last_minute) &&
+                   now - last_status_refresh >= 5000000) {
+            renderer_status(current);
+            last_status_refresh = esp_timer_get_time();
+            last_minute = time(nullptr) / 60;
+            last = current;
+        }
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+}

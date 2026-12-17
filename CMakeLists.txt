@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.16)
+
+if(DEFINED ENV{KOROFO_TOOLCHAIN_DIR})
+    set(T5_TOOLCHAIN_DIR "$ENV{KOROFO_TOOLCHAIN_DIR}")
+else()
+    set(T5_TOOLCHAIN_DIR "${CMAKE_CURRENT_LIST_DIR}/.toolchain")
+endif()
+set(T5_EPDIY_DIR "${T5_TOOLCHAIN_DIR}/epdiy-upstream")
+if(NOT EXISTS "${T5_EPDIY_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "Run ./setup.sh to install EPDiy and ESP-IDF.")
+endif()
+set(EXTRA_COMPONENT_DIRS "${T5_EPDIY_DIR}")
+
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(MINIMAL_BUILD ON)
+project(korofo)

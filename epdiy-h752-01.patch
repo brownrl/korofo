@@ -1,0 +1,16 @@
+diff --git a/src/board/epd_board_v7.c b/src/board/epd_board_v7.c
+--- a/src/board/epd_board_v7.c
++++ b/src/board/epd_board_v7.c
+@@ -139,8 +139,10 @@ static void epd_board_init(uint32_t epd_row_width, const EpdInitConfig* init_confi
+ 
+     ESP_ERROR_CHECK(gpio_isr_handler_add(CFG_INTR, interrupt_handler, (void*)CFG_INTR));
+ 
+-    // set all epdiy lines to output except TPS interrupt + PWR good
+-    ESP_ERROR_CHECK(pca9555_set_config(config_reg.i2c.pca, CFG_PIN_PWRGOOD | CFG_PIN_INT, 1));
++    // H752-01 routes the active-low function button to PCA9535 IO1_2.
++    ESP_ERROR_CHECK(pca9555_set_config(
++        config_reg.i2c.pca, CFG_PIN_PWRGOOD | CFG_PIN_INT | __CFG_PIN_STV, 1
++    ));
+ 
+     const EpdDisplay_t* display = epd_get_display();
+ 

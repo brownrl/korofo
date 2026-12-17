@@ -72,7 +72,15 @@ esp_http_client_handle_t http_open(const char *url, int &status)
                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
         esp_http_client_cleanup(client); return nullptr;
     }
-    esp_http_client_fetch_headers(client);
+    int64_t headers = esp_http_client_fetch_headers(client);
+    if (headers < 0) {
+        printf("KoRoFo HTTPS headers failed: %lld. DMA free %u, largest %u.\n",
+               static_cast<long long>(headers),
+               static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)),
+               static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)));
+        esp_http_client_cleanup(client);
+        return nullptr;
+    }
     status = esp_http_client_get_status_code(client);
     return client;
 }
@@ -140,7 +148,13 @@ bool ensure_tile(const Tile &tile)
     char buffer[2048];
     while (true) {
         int count = esp_http_client_read(client, buffer, sizeof(buffer));
-        if (count < 0) { ok = false; break; }
+        if (count < 0) {
+            printf("KoRoFo tile %s HTTPS read failed (%d) after %u/%u bytes. DMA free %u, largest %u.\n",
+                   tile.cell, count, static_cast<unsigned>(total), static_cast<unsigned>(tile.size),
+                   static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)),
+                   static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)));
+            ok = false; break;
+        }
         if (!count) break;
         total += count;
         if (total > tile.size || fwrite(buffer, 1, count, file) != static_cast<size_t>(count)) { ok = false; break; }

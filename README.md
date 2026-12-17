@@ -1,6 +1,6 @@
 # KoRoFo
 
-KoRoFo is standalone ESP-IDF firmware for the LilyGO T5 E-Paper S3 Pro H752-01. It boots directly into a 300 m wide, heading-up map. The Home menu provides placeholder Save and Reset buttons and a Komoot list of five planned routes per page and an active GPX route in memory. Route following is future work.
+KoRoFo is standalone ESP-IDF firmware for the LilyGO T5 E-Paper S3 Pro H752-01. It boots directly into a 300 m wide, heading-up map. The Home menu provides Save, Reset and a Komoot list of five planned routes per page. An active GPX route is held in memory.
 
 Read the [working baseline](BASELINE.md), [previous baseline](BASELINE_2026-12-17.md) and [heading-up notes](HEADING_UP.md) for behavior and verification history.
 
@@ -29,15 +29,19 @@ WIFI_PASSWORD="your-password"
 OFFLINEMAPS_URL="https://your-offline-maps-service.example"
 KOMOOT_LOGIN="your-komoot-email"
 KOMOOT_PASSWORD="your-komoot-password"
+KOMOOT_SPORT="mtb"
+KOMOOT_VISIBILITY="public"
 ```
 
-Komoot credentials are optional for map use. The optional `TZ` setting accepts a POSIX time zone string and defaults to Central European time. Credentials are stored in plain text on the card. Keep the card and any card images private.
+Komoot credentials are optional for map use. `KOMOOT_SPORT` defaults to `mtb`; use `racebike` for road cycling or `mtb_easy` for gravel. See the [Komoot sport codes](https://static.komoot.de/doc/external-api/v007/sports.html). `KOMOOT_VISIBILITY` accepts `public`, `private` or `friends` and defaults to `public`. An invalid visibility falls back to `private`. Komoot can initially apply the account's default visibility before the firmware updates it to the requested value. The optional `TZ` setting defaults to Central European time. Credentials are stored in plain text on the card. Keep the card and any card images private.
 
 ## Map and Komoot
 
 The device requests H3 resolution 7 cells from the [offline map service](https://github.com/brownrl/offlinemaps). It verifies and caches H3D2 compressed tiles on the TF card. The map can use cached tiles without an internet connection. New cells and ready neighbors are downloaded when the service is available.
 
-Press Home to open the menu. Tap Komoot to load planned routes sorted by date. The `<--`, `<<` and `>>` touch controls go back, to the previous page and to the next page. Home returns one screen. Tap a route’s right arrow to download its GPX and return to the menu. The menu shows the loaded route’s name, distance and elevation gain. Remove frees the device’s copy without changing Komoot. Flip toggles an in-memory flag and turns black when enabled. Save and Reset are placeholders. The active GPX is held in RAM, limited to 2 MB, and is lost on reboot. The native C++ client follows the login, listing and GPX export requests used by kompy. Komoot may change these endpoints.
+Press Home to open the menu. Tap Komoot to load planned routes sorted by date. The `<--`, `<<` and `>>` touch controls go back, to the previous page and to the next page. Home returns one screen. Tap a route’s right arrow to download its GPX and return to the menu. The menu shows the loaded route’s name, distance and elevation gain. Remove frees the device’s copy without changing Komoot. Flip toggles an in-memory flag and turns black when enabled. The loaded GPX is held in RAM, limited to 2 MB, and is lost on reboot. The native C++ client follows the login, listing and GPX export requests used by kompy. Komoot may change these endpoints.
+
+GPS activity recording starts automatically with a valid fix. The bottom status bar always shows total distance to one decimal kilometre on the map and menu screens. It first changes from 0.0 KM at roughly 50 m, with updates at most every five seconds. Save is enabled above 1 km. It exports a GPX to `/ACTIVITIES`, clears the active recording and attempts the Komoot upload. Reset clears the active recording without saving or uploading.
 
 To test in the companion T5 emulator, load the emulator binary and a FAT card image containing `SETTINGS.INI`, then enable simulated GPS and configure the emulator's network relay. The emulator and card-image tooling are maintained separately.
 

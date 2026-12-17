@@ -41,3 +41,11 @@ bool komoot_request_download(const KomootRoute &route, uint32_t request_id);
 bool komoot_take_download(KomootDownload &result);
 void komoot_free_gpx(char *gpx);
 void komoot_release_download(KomootDownload &download);
+
+struct KomootUploadResult {
+    bool success;
+    char message[80];
+};
+// Uploads the saved GPX as a completed activity in the background.
+bool komoot_request_upload(const char *path);
+bool komoot_take_upload(KomootUploadResult &result);

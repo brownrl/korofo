@@ -24,14 +24,18 @@
 
 namespace {
 constexpr int WIDTH = 540, HEIGHT = 960, BAR = 38;
+constexpr int MAP_BOTTOM = HEIGHT - BAR;
 constexpr float VIEW_WIDTH_METRES = 300.0f;
 constexpr double ANCHOR_X = WIDTH / 2.0;
-constexpr double ANCHOR_Y = BAR + (HEIGHT - BAR) * 2.0 / 3.0;
+constexpr double ANCHOR_Y = BAR + (MAP_BOTTOM - BAR) * 2.0 / 3.0;
 constexpr uint8_t BLACK = 0x00, WHITE = 0xf0;
 EpdiyHighlevelState display;
 uint8_t *pixels = nullptr;
 EpdDisplay_t panel;
 bool first_refresh = true;
+double activity_km = 0;
+bool activity_can_save = false;
+char activity_message[80] = {};
 
 void rect(int x, int y, int w, int h, uint8_t color)
 {
@@ -73,7 +77,7 @@ uint64_t u64(const uint8_t *p)
 
 int outcode(float x, float y)
 {
-    return (x < 0 ? 1 : x >= WIDTH ? 2 : 0) | (y < BAR ? 4 : y >= HEIGHT ? 8 : 0);
+    return (x < 0 ? 1 : x >= WIDTH ? 2 : 0) | (y < BAR ? 4 : y >= MAP_BOTTOM ? 8 : 0);
 }
 
 void map_line(float x0, float y0, float x1, float y1, uint8_t color = BLACK)
@@ -81,15 +85,15 @@ void map_line(float x0, float y0, float x1, float y1, uint8_t color = BLACK)
     for (int i = 0; i < 10; i++) {
         int a = outcode(x0, y0), b = outcode(x1, y1);
         if (!(a | b)) {
-            epd_draw_line(std::clamp<int>(lroundf(x0), 0, WIDTH-1), std::clamp<int>(lroundf(y0), BAR, HEIGHT-1),
-                          std::clamp<int>(lroundf(x1), 0, WIDTH-1), std::clamp<int>(lroundf(y1), BAR, HEIGHT-1), color, pixels);
+            epd_draw_line(std::clamp<int>(lroundf(x0), 0, WIDTH-1), std::clamp<int>(lroundf(y0), BAR, MAP_BOTTOM-1),
+                          std::clamp<int>(lroundf(x1), 0, WIDTH-1), std::clamp<int>(lroundf(y1), BAR, MAP_BOTTOM-1), color, pixels);
             return;
         }
         if (a & b) return;
         int code = a ? a : b;
         float x, y;
         if (code & 4) { y = BAR; x = x0 + (x1-x0) * (y-y0) / (y1-y0); }
-        else if (code & 8) { y = HEIGHT-1; x = x0 + (x1-x0) * (y-y0) / (y1-y0); }
+        else if (code & 8) { y = MAP_BOTTOM-1; x = x0 + (x1-x0) * (y-y0) / (y1-y0); }
         else if (code & 1) { x = 0; y = y0 + (y1-y0) * (x-x0) / (x1-x0); }
         else { x = WIDTH-1; y = y0 + (y1-y0) * (x-x0) / (x1-x0); }
         if (code == a) { x0 = x; y0 = y; } else { x1 = x; y1 = y; }
@@ -115,7 +119,7 @@ bool overlay_point(double lat, double lon, const KoRoFoStatus &status,
         std::fabs(std::remainder(lon - status.longitude, 360.0)) > longitude_limit) return false;
     MapPoint displacement = project_map_position(lat, lon, status.latitude, status.longitude);
     screen = rotation.screen_point(displacement, ANCHOR_X, ANCHOR_Y, scale);
-    return screen.x >= -16 && screen.x <= WIDTH + 16 && screen.y >= BAR - 16 && screen.y <= HEIGHT + 16;
+    return screen.x >= -16 && screen.x <= WIDTH + 16 && screen.y >= BAR - 16 && screen.y <= MAP_BOTTOM + 16;
 }
 
 void route_start_marker(MapPoint p)
@@ -243,6 +247,26 @@ void bars(int x, int level)
     }
 }
 
+void distance_bar()
+{
+    rect(0, MAP_BOTTOM, WIDTH, BAR, WHITE);
+    rect(0, MAP_BOTTOM, WIDTH, 1, BLACK);
+    char distance[32];
+    snprintf(distance, sizeof(distance), "%.1f KM", activity_km);
+    EpdFontProperties font = epd_font_properties_default();
+    // EPDiy draws each glyph from baseline - top. Its text-bounds helper
+    // uses the opposite vertical convention, so use the drawing coordinates.
+    int top = 0, bottom = 0;
+    for (const char *p = "0123456789. KM"; *p; ++p) {
+        const EpdGlyph *glyph = epd_get_glyph(&FiraSans_12, *p);
+        if (!glyph || !glyph->height) continue;
+        top = std::min(top, -static_cast<int>(glyph->top));
+        bottom = std::max(bottom, -static_cast<int>(glyph->top) + glyph->height);
+    }
+    int x = 12, y = MAP_BOTTOM + 1 + (BAR - 1 - (bottom - top)) / 2 - top;
+    epd_write_string(&FiraSans_12, distance, &x, &y, pixels, &font);
+}
+
 void status_bar(const KoRoFoStatus &s)
 {
     rect(0, 0, WIDTH, BAR, WHITE);
@@ -310,6 +334,7 @@ void renderer_message(const char *message)
     } else {
         epd_write_string(&FiraSans_12, message, &x, &y, pixels, &font);
     }
+    distance_bar();
     refresh();
 }
 
@@ -340,6 +365,7 @@ void renderer_map(const KoRoFoStatus &status, const char *cell, double heading)
         epd_fill_triangle(x, y-18, x-10, y+9, x+10, y+9, BLACK, pixels);
     }
     status_bar(status);
+    distance_bar();
     printf("KoRoFo map rendered: %u road segments in cached tiles, heading %.1f deg.\n", segments, heading);
     refresh();
 }
@@ -353,6 +379,24 @@ void renderer_status(const KoRoFoStatus &status)
     enum EpdDrawError error = epd_hl_update_area(&display, MODE_DU, epd_ambient_temperature(), area);
     epd_poweroff();
     if (error != EPD_DRAW_SUCCESS) printf("KoRoFo status update failed (0x%x).\n", error);
+}
+
+void renderer_activity(double kilometres, bool can_save, const char *message)
+{
+    activity_km = kilometres;
+    activity_can_save = can_save;
+    snprintf(activity_message, sizeof(activity_message), "%s", message ? message : "");
+}
+
+void renderer_distance()
+{
+    if (!pixels || first_refresh) return;
+    distance_bar();
+    EpdRect area = {0, MAP_BOTTOM, WIDTH, BAR};
+    epd_poweron();
+    enum EpdDrawError error = epd_hl_update_area(&display, MODE_DU, epd_ambient_temperature(), area);
+    epd_poweroff();
+    if (error != EPD_DRAW_SUCCESS) printf("KoRoFo distance update failed (0x%x).\n", error);
 }
 
 namespace {
@@ -462,6 +506,7 @@ void page_start(const KoRoFoStatus &status, const char *title)
 {
     epd_hl_set_all_white(&display);
     status_bar(status);
+    distance_bar();
     font_label(FiraBold_20, title, WIDTH / 2, 82, true);
     rect(0, 103, WIDTH, 2, BLACK);
 }
@@ -471,7 +516,7 @@ void renderer_menu(const KoRoFoStatus &status)
 {
     if (!pixels) return;
     page_start(status, "KoRoFo");
-    button(KoRoFoMenu::save, "Save");
+    if (activity_can_save) button(KoRoFoMenu::save, "Save");
     button(KoRoFoMenu::reset, "Reset");
     rect(108, KoRoFoMenu::menu_divider_y, 324, 2, BLACK);
     button(KoRoFoMenu::komoot, "Komoot");
@@ -483,6 +528,7 @@ void renderer_menu(const KoRoFoStatus &status)
         button(KoRoFoMenu::flip, "Flip", true, loaded->flipped);
         button(KoRoFoMenu::remove, "Remove");
     }
+    if (activity_message[0]) text(activity_message, 24, 760);
     refresh();
 }
 

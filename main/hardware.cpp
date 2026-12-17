@@ -1,4 +1,5 @@
 #include "hardware.h"
+#include "komoot_profile.h"
 
 #include <cerrno>
 #include <cmath>
@@ -28,7 +29,7 @@ namespace {
 i2c_master_bus_handle_t bus = nullptr;
 i2c_master_dev_handle_t expander = nullptr, gauge = nullptr, charger = nullptr, rtc = nullptr;
 portMUX_TYPE status_lock = portMUX_INITIALIZER_UNLOCKED;
-KoRoFoStatus status = {false, 0, 0, 0, -1, false, false, false, -127};
+KoRoFoStatus status = {false, 0, 0, 0, -1, false, false, false, -127, 0, 0, false};
 int64_t last_gps_us = 0;
 bool wifi_started = false;
 volatile bool wifi_has_ip = false;
@@ -106,11 +107,18 @@ void parse_nmea(char *line)
         const double lng = nmea_coordinate(fields[4], fields[5]);
         const bool valid = quality > 0 && std::isfinite(lat) && std::isfinite(lng) &&
                            fabs(lat) <= 90 && fabs(lng) <= 180;
+        char *elevation_end = nullptr;
+        float elevation = count > 10 ? strtof(fields[9], &elevation_end) : 0;
+        bool has_elevation = count > 10 && elevation_end != fields[9] && !*elevation_end &&
+            strcmp(fields[10], "M") == 0 && std::isfinite(elevation) && fabs(elevation) < 12000;
         portENTER_CRITICAL(&status_lock);
         status.gps_fix = valid;
         status.satellites = satellites;
         last_gps_us = esp_timer_get_time();
-        if (valid) { status.latitude = lat; status.longitude = lng; }
+        if (valid) {
+            status.latitude = lat; status.longitude = lng;
+            status.gps_elevation = elevation; status.gps_has_elevation = has_elevation;
+        }
         portEXIT_CRITICAL(&status_lock);
     } else if (strcmp(type, "RMC") == 0 && count > 9 && fields[2][0] == 'A' &&
                strlen(fields[1]) >= 6 && strlen(fields[9]) == 6 && time(nullptr) < 1704067200) {
@@ -236,6 +244,8 @@ bool hardware_mount_card()
 bool hardware_read_settings(KoRoFoSettings &settings)
 {
     settings = {};
+    snprintf(settings.komoot_sport, sizeof(settings.komoot_sport), "%s", "mtb");
+    snprintf(settings.komoot_visibility, sizeof(settings.komoot_visibility), "%s", "public");
     snprintf(settings.timezone, sizeof(settings.timezone), "%s", "CET-1CEST,M3.5.0,M10.5.0/3");
     FILE *file = fopen("/sdcard/SETTINGS.INI", "r");
     if (!file) return false;
@@ -249,6 +259,13 @@ bool hardware_read_settings(KoRoFoSettings &settings)
         else if (strcmp(line, "OFFLINEMAPS_URL") == 0) snprintf(settings.maps_url, sizeof(settings.maps_url), "%s", value);
         else if (strcmp(line, "KOMOOT_LOGIN") == 0) snprintf(settings.komoot_login, sizeof(settings.komoot_login), "%s", value);
         else if (strcmp(line, "KOMOOT_PASSWORD") == 0) snprintf(settings.komoot_password, sizeof(settings.komoot_password), "%s", value);
+        else if (strcmp(line, "KOMOOT_SPORT") == 0) {
+            if (komoot_sport_valid(value)) snprintf(settings.komoot_sport, sizeof(settings.komoot_sport), "%s", value);
+            else { snprintf(settings.komoot_sport, sizeof(settings.komoot_sport), "%s", "mtb"); puts("KoRoFo: invalid KOMOOT_SPORT; using mtb."); }
+        } else if (strcmp(line, "KOMOOT_VISIBILITY") == 0) {
+            if (komoot_visibility_valid(value)) snprintf(settings.komoot_visibility, sizeof(settings.komoot_visibility), "%s", value);
+            else { snprintf(settings.komoot_visibility, sizeof(settings.komoot_visibility), "%s", "private"); puts("KoRoFo: invalid KOMOOT_VISIBILITY; using private."); }
+        }
         else if (strcmp(line, "TZ") == 0 && *value) snprintf(settings.timezone, sizeof(settings.timezone), "%s", value);
     }
     fclose(file);
@@ -310,6 +327,7 @@ KoRoFoStatus hardware_status()
     const int64_t last_fix = last_gps_us;
     portEXIT_CRITICAL(&status_lock);
     if (!last_fix || esp_timer_get_time() - last_fix > 10000000) result.gps_fix = false;
+    result.gps_fix_us = last_fix;
     uint8_t bytes[2], value;
     if (read_reg(gauge, 0x2c, bytes, 2)) {
         int percent = bytes[0] | (bytes[1] << 8);

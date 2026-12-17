@@ -1,7 +1,7 @@
 set(H3_DIR "${CMAKE_CURRENT_LIST_DIR}/../vendor/h3")
 file(GLOB H3_SOURCES "${H3_DIR}/*.c")
 idf_component_register(
-    SRCS "main.cpp" "hardware.cpp" "touch_input.cpp" "komoot_service.cpp" "loaded_route.cpp" "gpx_overlay.cpp" "map_service.cpp" "map_renderer.cpp" ${H3_SOURCES}
+    SRCS "main.cpp" "hardware.cpp" "touch_input.cpp" "komoot_service.cpp" "loaded_route.cpp" "gpx_overlay.cpp" "map_service.cpp" "map_renderer.cpp" "activity_store.cpp" "activity_service.cpp" ${H3_SOURCES}
     INCLUDE_DIRS "." "${CMAKE_CURRENT_LIST_DIR}/../vendor"
     PRIV_INCLUDE_DIRS "${H3_DIR}" "${T5_EPDIY_DIR}/examples/demo/main"
 

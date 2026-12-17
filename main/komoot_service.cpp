@@ -1,7 +1,9 @@
 #include "komoot_service.h"
 #include "hardware.h"
+#include "komoot_profile.h"
 
 #include <cstdio>
+#include <algorithm>
 #include <cstring>
 #include <cmath>
 #include <ctime>
@@ -19,10 +21,11 @@
 namespace {
 constexpr size_t MAX_BODY = 256 * 1024;
 constexpr size_t MAX_GPX = 2 * 1024 * 1024;
-enum class RequestKind { Page, Download };
-struct Request { RequestKind kind; unsigned page; uint32_t id; KomootRoute route; };
-QueueHandle_t requests = nullptr, results = nullptr, downloads = nullptr;
+enum class RequestKind { Page, Download, Upload };
+struct Request { RequestKind kind; unsigned page; uint32_t id; KomootRoute route; char path[160]; };
+QueueHandle_t requests = nullptr, results = nullptr, downloads = nullptr, uploads = nullptr;
 char login[192], password[192], username[192], token[256];
+char upload_sport[32] = "mtb", upload_visibility[8] = "public";
 
 struct Body { char *data; size_t length, capacity; bool overflow; size_t limit; };
 
@@ -61,18 +64,25 @@ void encode_segment(const char *input, char *out, size_t capacity)
     out[i] = 0;
 }
 
-bool get(const char *url, const char *user, const char *secret, bool hal, Body &body, int &status, bool gpx = false)
+bool basic_auth(const char *user, const char *secret, char *authorization, size_t capacity)
 {
-    char credentials[450], authorization[620];
+    char credentials[450];
     int length = snprintf(credentials, sizeof(credentials), "%s:%s", user, secret);
-    if (length < 0 || static_cast<size_t>(length) >= sizeof(credentials)) return false;
+    if (capacity < 8 || length < 0 || static_cast<size_t>(length) >= sizeof(credentials)) return false;
     size_t encoded = 0;
     memcpy(authorization, "Basic ", 6);
     int error = mbedtls_base64_encode(reinterpret_cast<unsigned char *>(authorization + 6),
-        sizeof(authorization) - 7, &encoded, reinterpret_cast<const unsigned char *>(credentials), length);
+        capacity - 7, &encoded, reinterpret_cast<const unsigned char *>(credentials), length);
     memset(credentials, 0, sizeof(credentials));
     if (error) return false;
     authorization[6 + encoded] = 0;
+    return true;
+}
+
+bool get(const char *url, const char *user, const char *secret, bool hal, Body &body, int &status, bool gpx = false)
+{
+    char authorization[620];
+    if (!basic_auth(user, secret, authorization, sizeof(authorization))) return false;
     esp_http_client_config_t config = {};
     config.url = url;
     config.timeout_ms = 25000;
@@ -265,6 +275,116 @@ void fetch_gpx(KomootDownload &download)
     printf("KoRoFo GPX prepared: %u direction chevrons.\n", static_cast<unsigned>(download.overlay.count));
 }
 
+bool set_tour_visibility(const char *id)
+{
+    char url[128], authorization[620];
+    snprintf(url, sizeof(url), "https://api.komoot.de/v007/tours/%s", id);
+    if (!basic_auth(username, token, authorization, sizeof(authorization))) return false;
+    esp_http_client_config_t config = {};
+    config.url = url; config.method = HTTP_METHOD_PATCH; config.timeout_ms = 25000;
+    config.crt_bundle_attach = esp_crt_bundle_attach; config.disable_auto_redirect = true;
+    auto client = esp_http_client_init(&config);
+    if (!client) { memset(authorization, 0, sizeof(authorization)); return false; }
+    esp_http_client_set_header(client, "Authorization", authorization);
+    esp_http_client_set_header(client, "User-Agent", "kompy/0.2.0 (+https://github.com/Tsadoq/kompy)");
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    char payload[32];
+    int payload_length = snprintf(payload, sizeof(payload), "{\"status\":\"%s\"}", upload_visibility);
+    esp_http_client_set_post_field(client, payload, payload_length);
+    esp_err_t error = esp_http_client_perform(client);
+    int status = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+    memset(authorization, 0, sizeof(authorization));
+    return error == ESP_OK && status >= 200 && status < 300;
+}
+
+KomootUploadResult upload_activity(const char *path)
+{
+    KomootUploadResult result = {};
+    auto fail = [&](const char *message) {
+        snprintf(result.message, sizeof(result.message), "%s", message);
+        return result;
+    };
+    if (!login[0] || !password[0]) return fail("Saved on TF card. Set Komoot credentials.");
+    if (!hardware_status().wifi_connected) return fail("Saved on TF card. Wi-Fi is offline.");
+    if (time(nullptr) < 1735689600) return fail("Saved on TF card. Device clock not ready.");
+    KomootPage auth = {};
+    if (!authenticate(auth)) return fail("Saved on TF card. Komoot login failed.");
+    FILE *file = fopen(path, "rb");
+    if (!file) return fail("Saved on TF card. Could not open GPX.");
+    if (fseek(file, 0, SEEK_END) != 0) { fclose(file); return fail("Could not read saved GPX."); }
+    long length = ftell(file);
+    if (length <= 0 || length > 16 * 1024 * 1024 || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file); return fail("Saved GPX is too large or unreadable.");
+    }
+    char authorization[620];
+    if (!basic_auth(username, token, authorization, sizeof(authorization))) {
+        fclose(file); return fail("Komoot authentication failed.");
+    }
+    // Matches kompy upload_tour for a GPX completed activity.
+    esp_http_client_config_t config = {};
+    char title[64], url[256];
+    encode_segment(komoot_activity_title(upload_sport), title, sizeof(title));
+    snprintf(url, sizeof(url), "https://api.komoot.de/v007/tours/?data_type=gpx&sport=%s&name=%s&status=%s",
+             upload_sport, title, upload_visibility);
+    config.url = url;
+    config.method = HTTP_METHOD_POST; config.timeout_ms = 30000;
+    config.buffer_size = 4096; config.buffer_size_tx = 1024;
+    config.crt_bundle_attach = esp_crt_bundle_attach; config.disable_auto_redirect = true;
+    auto client = esp_http_client_init(&config);
+    if (!client) { fclose(file); memset(authorization, 0, sizeof(authorization)); return fail("Could not start Komoot upload."); }
+    esp_http_client_set_header(client, "Authorization", authorization);
+    esp_http_client_set_header(client, "User-Agent", "kompy/0.2.0 (+https://github.com/Tsadoq/kompy)");
+    esp_http_client_set_header(client, "Content-Type", "application/octet-stream");
+    esp_http_client_set_header(client, "Accept", "application/hal+json");
+    bool ok = esp_http_client_open(client, length) == ESP_OK;
+    char buffer[1024];
+    long sent = 0;
+    while (ok && sent < length) {
+        size_t n = fread(buffer, 1, std::min<size_t>(sizeof(buffer), length - sent), file);
+        if (!n) { ok = false; break; }
+        size_t offset = 0;
+        while (offset < n) {
+            int written = esp_http_client_write(client, buffer + offset, n - offset);
+            if (written <= 0) { ok = false; break; }
+            offset += written;
+        }
+        sent += offset;
+    }
+    int status = 0;
+    char response[4096] = {};
+    int received = 0;
+    if (ok && sent == length && esp_http_client_fetch_headers(client) >= 0) {
+        status = esp_http_client_get_status_code(client);
+        received = esp_http_client_read_response(client, response, sizeof(response) - 1);
+    }
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+    fclose(file);
+    memset(authorization, 0, sizeof(authorization));
+    if (!status) return fail("Upload unconfirmed. Check Komoot before retrying.");
+    if (status < 200 || status >= 300) {
+        snprintf(result.message, sizeof(result.message), "Saved on TF card. Komoot HTTP %d.", status);
+        return result;
+    }
+    if (status == 202) {
+        result.success = true;
+        return fail("Saved. Komoot already has this activity.");
+    }
+    cJSON *json = received > 0 ? cJSON_ParseWithLength(response, received) : nullptr;
+    char id[32] = {};
+    bool have_id = json && copy_string(cJSON_GetObjectItemCaseSensitive(json, "id"), id, sizeof(id)) &&
+        strspn(id, "0123456789") == strlen(id);
+    cJSON *visibility = json ? cJSON_GetObjectItemCaseSensitive(json, "status") : nullptr;
+    bool matches_visibility = cJSON_IsString(visibility) && !strcmp(visibility->valuestring, upload_visibility);
+    cJSON_Delete(json);
+    if (!have_id) return fail("Upload unconfirmed. Check Komoot before retrying.");
+    if (!matches_visibility && !set_tour_visibility(id))
+        return fail("Uploaded. Check Komoot privacy settings.");
+    result.success = true;
+    return fail("Saved and uploaded to Komoot.");
+}
+
 void worker(void *)
 {
     Request request;
@@ -275,12 +395,15 @@ void worker(void *)
             page.page = request.page; page.request_id = request.id;
             fetch(page);
             xQueueOverwrite(results, &page);
-        } else {
+        } else if (request.kind == RequestKind::Download) {
             KomootDownload download = {};
             download.request_id = request.id; download.route = request.route;
             fetch_gpx(download);
             if (xQueueSend(downloads, &download, portMAX_DELAY) != pdTRUE)
                 komoot_release_download(download);
+        } else {
+            KomootUploadResult result = upload_activity(request.path);
+            xQueueSend(uploads, &result, portMAX_DELAY);
         }
     }
 }
@@ -290,17 +413,34 @@ bool komoot_service_start(const KoRoFoSettings &settings)
 {
     snprintf(login, sizeof(login), "%s", settings.komoot_login);
     snprintf(password, sizeof(password), "%s", settings.komoot_password);
+    snprintf(upload_sport, sizeof(upload_sport), "%s", komoot_sport_valid(settings.komoot_sport) ? settings.komoot_sport : "mtb");
+    snprintf(upload_visibility, sizeof(upload_visibility), "%s", komoot_visibility_valid(settings.komoot_visibility) ? settings.komoot_visibility : "private");
     requests = xQueueCreate(4, sizeof(Request));
     results = xQueueCreate(1, sizeof(KomootPage));
     downloads = xQueueCreate(1, sizeof(KomootDownload));
-    if (!requests || !results || !downloads || xTaskCreate(worker, "korofo_komoot", 16384, nullptr, 2, nullptr) != pdPASS) {
+    uploads = xQueueCreate(4, sizeof(KomootUploadResult));
+    if (!requests || !results || !downloads || !uploads || xTaskCreate(worker, "korofo_komoot", 16384, nullptr, 2, nullptr) != pdPASS) {
         if (requests) vQueueDelete(requests);
         if (results) vQueueDelete(results);
         if (downloads) vQueueDelete(downloads);
-        requests = results = downloads = nullptr;
+        if (uploads) vQueueDelete(uploads);
+        requests = results = downloads = uploads = nullptr;
         return false;
     }
     return true;
+}
+
+bool komoot_request_upload(const char *path)
+{
+    if (!requests || !path || strlen(path) >= sizeof(Request::path)) return false;
+    Request request = {};
+    request.kind = RequestKind::Upload;
+    snprintf(request.path, sizeof(request.path), "%s", path);
+    return xQueueSend(requests, &request, 0) == pdTRUE;
+}
+bool komoot_take_upload(KomootUploadResult &result)
+{
+    return uploads && xQueueReceive(uploads, &result, 0) == pdTRUE;
 }
 
 bool komoot_request_page(unsigned page, uint32_t id)

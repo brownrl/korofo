@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include "driver/i2c_master.h"
 
 struct KoRoFoSettings {
@@ -10,6 +11,8 @@ struct KoRoFoSettings {
     char timezone[80];
     char komoot_login[192];
     char komoot_password[192];
+    char komoot_sport[32];
+    char komoot_visibility[8];
 };
 
 struct KoRoFoStatus {
@@ -22,6 +25,9 @@ struct KoRoFoStatus {
     bool usb_connected;
     bool wifi_connected;
     int wifi_rssi;
+    int64_t gps_fix_us;
+    float gps_elevation;
+    bool gps_has_elevation;
 };
 
 bool hardware_init_bus();

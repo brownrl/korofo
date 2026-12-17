@@ -17,6 +17,7 @@
 #include "loaded_route.h"
 #include "menu_layout.h"
 #include "touch_input.h"
+#include "activity_service.h"
 
 namespace {
 enum class Screen { Map, Menu, Komoot };
@@ -78,6 +79,7 @@ extern "C" void app_main()
 
     if (!touch_input_init(korofo_i2c_bus())) puts("KoRoFo touch input unavailable.");
     if (!komoot_service_start(settings)) puts("KoRoFo Komoot service could not start.");
+    if (!activity_start(settings.komoot_sport)) puts("KoRoFo activity service could not start.");
 
     char cell[20] = {};
     KoRoFoStatus last = hardware_status();
@@ -95,6 +97,12 @@ extern "C" void app_main()
     KomootRoute selected = {};
     char download_error[80] = {};
     uint32_t request_id = 0;
+    ActivityStatus activity = activity_status();
+    renderer_activity(activity.distance_metres / 1000, activity.can_save, activity.message);
+    int64_t last_fix_us = -1;
+    bool recording_fix = false;
+    long drawn_tenths = 0;
+    int64_t last_distance_refresh = esp_timer_get_time();
     auto request_download = [&]() {
         download_error[0] = 0;
         downloading = komoot_request_download(selected, ++request_id);
@@ -114,6 +122,21 @@ extern "C" void app_main()
     while (true) {
         KoRoFoStatus current = hardware_status();
         int64_t now = esp_timer_get_time();
+        if (current.gps_fix && current.gps_fix_us != last_fix_us) {
+            ActivityFix fix = {current.latitude, current.longitude, current.gps_elevation,
+                static_cast<int64_t>(time(nullptr)), current.gps_fix_us / 1000, true, current.gps_has_elevation};
+            if (activity_submit_fix(fix)) { last_fix_us = current.gps_fix_us; recording_fix = true; }
+        } else if (!current.gps_fix && recording_fix) {
+            ActivityFix lost = {};
+            if (activity_submit_fix(lost)) recording_fix = false;
+        }
+        KomootUploadResult upload;
+        while (komoot_take_upload(upload)) activity_upload_result(upload.success, upload.message);
+        ActivityStatus updated = activity_status();
+        if (screen == Screen::Menu && (updated.can_save != activity.can_save ||
+            strcmp(updated.message, activity.message) != 0)) screen_dirty = true;
+        activity = updated;
+        renderer_activity(activity.distance_metres / 1000, activity.can_save, activity.message);
         KoRoFoInput input;
         while (touch_input_take(input)) {
             if (input.home) {
@@ -122,8 +145,11 @@ extern "C" void app_main()
                 else { screen = Screen::Map; force_map = true; }
                 screen_dirty = true;
             } else if (input.touch && screen == Screen::Menu) {
-                // Save and Reset are placeholders for now.
-                if (KoRoFoMenu::flip.contains(input.x, input.y) && loaded_route_toggle_flip()) {
+                if (KoRoFoMenu::save.contains(input.x, input.y)) {
+                    if (activity.can_save && activity_request_save()) screen_dirty = true;
+                } else if (KoRoFoMenu::reset.contains(input.x, input.y)) {
+                    if (activity_request_reset()) screen_dirty = true;
+                } else if (KoRoFoMenu::flip.contains(input.x, input.y) && loaded_route_toggle_flip()) {
                     screen_dirty = true;
                 } else if (loaded_route() && KoRoFoMenu::remove.contains(input.x, input.y)) {
                     loaded_route_clear();
@@ -201,6 +227,8 @@ extern "C" void app_main()
             else renderer_komoot(current, page, loading, downloading, download_error);
             screen_dirty = false;
             last_status_refresh = esp_timer_get_time();
+            last_distance_refresh = last_status_refresh;
+            drawn_tenths = lround(activity.distance_metres / 100.0);
             last_minute = time(nullptr) / 60;
             last = current;
         } else if (screen == Screen::Map && (force_map || (map_dirty && now - last_map_refresh >= 8000000))) {
@@ -213,6 +241,8 @@ extern "C" void app_main()
             renderer_map(view, cell, drawn_heading);
             drawn = view;
             last_map_refresh = last_status_refresh = esp_timer_get_time();
+            last_distance_refresh = last_map_refresh;
+            drawn_tenths = lround(activity.distance_metres / 100.0);
             last_minute = time(nullptr) / 60;
             map_dirty = false;
             force_map = false;
@@ -224,6 +254,12 @@ extern "C" void app_main()
             last_status_refresh = esp_timer_get_time();
             last_minute = time(nullptr) / 60;
             last = current;
+        }
+        long tenths = lround(activity.distance_metres / 100.0);
+        if (tenths != drawn_tenths && now - last_distance_refresh >= 5000000) {
+            renderer_distance();
+            drawn_tenths = tenths;
+            last_distance_refresh = esp_timer_get_time();
         }
         vTaskDelay(pdMS_TO_TICKS(500));
     }

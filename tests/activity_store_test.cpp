@@ -55,7 +55,8 @@ int main()
     auto xml = read(first);
     assert(xml.find("<name>MTB Ride</name>") != std::string::npos);
     assert(xml.find("<type>mtb</type>") != std::string::npos);
-    assert(xml.find("<ele>23.5</ele>") != std::string::npos);
+    // Even older journal entries with GPS altitude must export without elevation.
+    assert(xml.find("<ele") == std::string::npos);
     assert(xml.find("<time>") != std::string::npos);
     assert(xml.find("</trkseg>\n<trkseg>") != std::string::npos);
     assert(store.save(second) && first != second);

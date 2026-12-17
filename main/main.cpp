@@ -134,8 +134,8 @@ extern "C" void app_main()
         KoRoFoStatus current = hardware_status();
         int64_t now = esp_timer_get_time();
         if (current.gps_fix && current.gps_fix_us != last_fix_us) {
-            ActivityFix fix = {current.latitude, current.longitude, current.gps_elevation,
-                static_cast<int64_t>(time(nullptr)), current.gps_fix_us / 1000, true, current.gps_has_elevation};
+            ActivityFix fix = {current.latitude, current.longitude, 0,
+                static_cast<int64_t>(time(nullptr)), current.gps_fix_us / 1000, true, false};
             if (activity_submit_fix(fix)) { last_fix_us = current.gps_fix_us; recording_fix = true; }
         } else if (!current.gps_fix && recording_fix) {
             ActivityFix lost = {};

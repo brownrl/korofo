@@ -528,7 +528,14 @@ void renderer_menu(const KoRoFoStatus &status)
 {
     if (!pixels) return;
     page_start(status, "KoRoFo");
-    if (activity_can_save) button(KoRoFoMenu::save, "Save");
+    button(KoRoFoMenu::save, "Save");
+    if (!activity_can_save) {
+        const auto box = KoRoFoMenu::save;
+        for (int offset = -1; offset <= 1; ++offset) {
+            epd_draw_line(box.x + 12 + offset, box.y + 10, box.x + box.w - 12 + offset, box.y + box.h - 10, BLACK, pixels);
+            epd_draw_line(box.x + 12 + offset, box.y + box.h - 10, box.x + box.w - 12 + offset, box.y + 10, BLACK, pixels);
+        }
+    }
     button(KoRoFoMenu::reset, "Reset");
     rect(108, KoRoFoMenu::menu_divider_y, 324, 2, BLACK);
     button(KoRoFoMenu::komoot, "Komoot");

@@ -201,7 +201,7 @@ bool ActivityStore::save(std::string &path) const
             in_segment = true;
         }
         if (fprintf(output, "<trkpt lat=\"%.8f\" lon=\"%.8f\">", p.latitude, p.longitude) < 0) { ok = false; break; }
-        if (p.has_elevation && fprintf(output, "<ele>%.1f</ele>", p.elevation) < 0) { ok = false; break; }
+        // Omit elevation so Komoot can use its own elevation data.
         char time[32];
         if (utc_string(p.utc_seconds, time, sizeof(time), "%Y-%m-%dT%H:%M:%SZ") &&
             fprintf(output, "<time>%s</time>", time) < 0) { ok = false; break; }

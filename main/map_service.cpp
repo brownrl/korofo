@@ -112,17 +112,23 @@ bool ensure_tile(const Tile &tile)
     snprintf(directory, sizeof(directory), "/sdcard/MAPS/TILES/%.6s", tile.cell);
     mkdir(directory, 0775);
     snprintf(temporary, sizeof(temporary), "%s.tmp", path);
+    // Open the file before starting TLS so directory reads have more internal RAM.
+    FILE *file = fopen(temporary, "wb");
+    if (!file) {
+        int error = errno;
+        printf("KoRoFo tile %s cannot open TF file: errno %d, DMA free %u, largest %u.\n",
+               tile.cell, error, static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)),
+               static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)));
+        return false;
+    }
     int status = 0;
     auto client = http_open(tile.url, status);
     if (!client || status != 200) {
         printf("KoRoFo tile %s download failed: HTTP %d.\n", tile.cell, status);
         if (client) http_close(client);
+        fclose(file);
+        unlink(temporary);
         return false;
-    }
-    FILE *file = fopen(temporary, "wb");
-    if (!file) {
-        printf("KoRoFo tile %s cannot open TF file: errno %d.\n", tile.cell, errno);
-        http_close(client); return false;
     }
     size_t total = 0;
     bool ok = true;
@@ -134,7 +140,7 @@ bool ensure_tile(const Tile &tile)
         total += count;
         if (total > tile.size || fwrite(buffer, 1, count, file) != static_cast<size_t>(count)) { ok = false; break; }
     }
-    fclose(file);
+    if (fclose(file) != 0) ok = false;
     http_close(client);
     file = fopen(temporary, "rb");
     ok = ok && file && digest_matches(file, tile);
@@ -205,6 +211,7 @@ void service_task(void *)
         if (status == 200 && cJSON_IsString(id) && id->valuestring &&
             strcmp(id->valuestring, active.cell) == 0 && tile_reference(requested, current)) {
             ready = ensure_tile(current);
+            if (!ready) delay = 10;
         }
         if (ready) {
             pending = false;
@@ -218,7 +225,8 @@ void service_task(void *)
                 if (tile_reference(item, neighbor) && strcmp(neighbor.cell, active.cell) != 0) ensure_tile(neighbor);
             }
         } else {
-            printf("KoRoFo cell %s: HTTP %d, retry in %u s.\n", active.cell, status, delay);
+            if (status == 200) printf("KoRoFo cell %s: HTTP 200, local tile unavailable, retry in %u s.\n", active.cell, delay);
+            else printf("KoRoFo cell %s: HTTP %d, retry in %u s.\n", active.cell, status, delay);
             retry_at = xTaskGetTickCount() + pdMS_TO_TICKS(delay * 1000);
         }
         cJSON_Delete(payload);

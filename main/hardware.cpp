@@ -13,6 +13,7 @@
 #include "driver/spi_common.h"
 #include "driver/uart.h"
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_netif.h"
 #include "esp_rom_gpio.h"
 #include "esp_timer.h"
@@ -202,6 +203,17 @@ bool hardware_mount_card()
     config.max_transfer_sz = 4096;
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
     if (spi_bus_initialize(static_cast<spi_host_device_t>(host.slot), &config, SDSPI_DEFAULT_DMA) != ESP_OK) return false;
+    // Keep an internal DMA buffer available for FatFs even while TLS uses RAM.
+    // FatFs serializes access to this volume, so the buffer can be shared.
+    constexpr size_t dma_bytes = 4096;
+    void *dma_buffer = heap_caps_malloc(dma_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!dma_buffer) {
+        puts("KoRoFo TF mount: could not reserve DMA buffer.");
+        spi_bus_free(static_cast<spi_host_device_t>(host.slot));
+        return false;
+    }
+    host.dma_aligned_buffer = dma_buffer;
+    host.unaligned_multi_block_rw_max_chunk_size = dma_bytes / 512;
     sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
     slot.host_id = static_cast<spi_host_device_t>(host.slot);
     slot.gpio_cs = GPIO_NUM_12;
@@ -212,10 +224,12 @@ bool hardware_mount_card()
     const esp_err_t error = esp_vfs_fat_sdspi_mount("/sdcard", &host, &slot, &mount, &card);
     if (error != ESP_OK) {
         printf("KoRoFo TF mount failed: %s\n", esp_err_to_name(error));
+        heap_caps_free(dma_buffer);
         spi_bus_free(static_cast<spi_host_device_t>(host.slot));
         return false;
     }
-    puts("KoRoFo TF card mounted.");
+    // The card retains dma_buffer for the lifetime of the mounted volume.
+    puts("KoRoFo TF card mounted with reserved DMA buffer.");
     return true;
 }
 

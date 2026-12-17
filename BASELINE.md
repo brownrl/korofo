@@ -30,6 +30,12 @@ The [heading-up navigation notes](HEADING_UP.md) record the movement filter, scr
 - Set `KOMOOT_ACTIVITY_NAME` in `SETTINGS.INI` to customize the GPX and upload name. The default is `MTB Ride`. The sport and visibility remain independently configurable.
 - Activity GPX exports omit all elevation elements, even for older journals containing GPS altitude. Komoot documents that it fills missing elevation values during import. KoRoFo does not query Overpass for elevation.
 
+### Frontlight
+
+- The button labeled IO48/FUNC cycles the frontlight through 0%, 33%, 66% and 100%, then back to 0%. Each debounced press advances once, including while a menu is open. The level starts at 0% on boot.
+- On H752-01 the button is active-low on PCA9535 port 1 bit 2. GPIO48 is the panel clock. GPIO11 drives the frontlight through 500 Hz PWM. The emulator's FUNC button uses the same expander input.
+- The [LilyGO factory settings code](https://github.com/Xinyuan-LilyGO/T5S3-4.7-e-paper-PRO/blob/H752-01/examples/factory/main/ui_port.cpp) also uses four levels, with different intermediate duty values. KoRoFo uses the requested percentages. Check actual brightness and power consumption on the physical board when available.
+
 ## How we got here
 
 1. The early LilyGO factory-based apps proved that the emulator could run ESP32-S3 firmware, drive the panel, read the TF card and receive simulated GPS. The Offline Maps screen proved the HTTPS, tile download and drawing path.

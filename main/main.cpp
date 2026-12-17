@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hardware.h"
+#include "frontlight.h"
 #include "map_cell.h"
 #include "map_navigation.h"
 #include "map_projection.h"
@@ -53,6 +54,7 @@ extern "C" void app_main()
         puts("KoRoFo: display initialization failed.");
         return;
     }
+    if (!frontlight_start()) puts("KoRoFo frontlight could not start.");
     hardware_set_clock_from_rtc();
 
     bool warned = false;

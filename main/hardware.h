@@ -32,6 +32,7 @@ struct KoRoFoStatus {
 };
 
 bool hardware_init_bus();
+bool hardware_function_pressed(bool &pressed);
 i2c_master_bus_handle_t korofo_i2c_bus();
 bool hardware_mount_card();
 bool hardware_read_settings(KoRoFoSettings &settings);

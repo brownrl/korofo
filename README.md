@@ -38,6 +38,8 @@ KOMOOT_VISIBILITY="public"
 
 Komoot credentials are optional for map use. `KOMOOT_SPORT` defaults to `mtb`; use `racebike` for road cycling or `mtb_easy` for gravel. See the [Komoot sport codes](https://static.komoot.de/doc/external-api/v007/sports.html). `KOMOOT_VISIBILITY` accepts `public`, `private` or `friends` and defaults to `public`. An invalid visibility falls back to `private`. Komoot can initially apply the account's default visibility before the firmware updates it to the requested value. The optional `TZ` setting defaults to Central European time. Credentials are stored in plain text on the card. Keep the card and any card images private.
 
+The IO48/FUNC button cycles the frontlight through 0%, 33%, 66% and 100%. It starts off after each boot. Use **FUNC** in the emulator to try it.
+
 ## Map and Komoot
 
 The device requests H3 resolution 7 cells from the [offline map service](https://github.com/brownrl/offlinemaps). It verifies and caches H3D2 compressed tiles on the TF card. The map can use cached tiles without an internet connection. New cells and ready neighbors are downloaded when the service is available.

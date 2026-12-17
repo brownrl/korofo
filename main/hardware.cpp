@@ -199,6 +199,15 @@ bool hardware_init_bus()
 
 i2c_master_bus_handle_t korofo_i2c_bus() { return bus; }
 
+bool hardware_function_pressed(bool &pressed)
+{
+    // The H752-01 IO48 button is active-low on PCA9535 port 1, bit 2.
+    uint8_t input;
+    if (!read_reg(expander, 0x01, &input, 1)) return false;
+    pressed = !(input & (1 << 2));
+    return true;
+}
+
 bool hardware_mount_card()
 {
     gpio_set_level(GPIO_NUM_12, 1);

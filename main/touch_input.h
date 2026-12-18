@@ -4,6 +4,7 @@
 
 struct KoRoFoInput {
     bool home;
+    bool clean_screen;
     bool touch;
     unsigned x, y;
 };

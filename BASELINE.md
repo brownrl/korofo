@@ -36,6 +36,11 @@ The [heading-up navigation notes](HEADING_UP.md) record the movement filter, scr
 - On H752-01 the button is active-low on PCA9535 port 1 bit 2. GPIO48 is the panel clock. GPIO11 drives the frontlight through 500 Hz PWM. The emulator's FUNC button uses the same expander input.
 - The [LilyGO factory settings code](https://github.com/Xinyuan-LilyGO/T5S3-4.7-e-paper-PRO/blob/H752-01/examples/factory/main/ui_port.cpp) also uses four levels, with different intermediate duty values. KoRoFo uses the requested percentages. Check actual brightness and power consumption on the physical board when available.
 
+### Manual screen cleaning
+
+- A short BOOT press while KoRoFo is running performs a full e-paper clean and redraws the current map or menu. It preserves the loaded route, recording and navigation state. Holding the button does not repeat the clean.
+- BOOT is GPIO0. Holding it during reset can still enter the ESP32-S3 download mode. The clean can flash the display and take longer than a normal update. Verify physical ghosting and refresh time on the board when available.
+
 ## How we got here
 
 1. The early LilyGO factory-based apps proved that the emulator could run ESP32-S3 firmware, drive the panel, read the TF card and receive simulated GPS. The Offline Maps screen proved the HTTPS, tile download and drawing path.

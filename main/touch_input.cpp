@@ -1,4 +1,5 @@
 #include "touch_input.h"
+#include "boot_button.h"
 
 #include <cstdio>
 #include "driver/gpio.h"
@@ -14,9 +15,11 @@ QueueHandle_t events = nullptr;
 KoRoFoInput poll();
 void input_task(void *)
 {
+    BootButton boot;
     while (true) {
         KoRoFoInput event = poll();
-        if (event.home || event.touch) xQueueSend(events, &event, 0);
+        event.clean_screen = boot.sample(gpio_get_level(GPIO_NUM_0) == 0);
+        if (event.home || event.touch || event.clean_screen) xQueueSend(events, &event, 0);
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
@@ -24,6 +27,12 @@ void input_task(void *)
 
 bool touch_input_init(i2c_master_bus_handle_t bus)
 {
+    // BOOT is GPIO0. Configure it only after the application has started.
+    gpio_set_direction(GPIO_NUM_0, GPIO_MODE_INPUT);
+    gpio_set_pull_mode(GPIO_NUM_0, GPIO_PULLUP_ONLY);
+    events = xQueueCreate(8, sizeof(KoRoFoInput));
+    if (!events) return false;
+
     // Match the GT911 reset/address selection used by the LilyGO prototype.
     gpio_set_level(GPIO_NUM_9, 0);
     gpio_set_level(GPIO_NUM_3, 0);
@@ -34,14 +43,14 @@ bool touch_input_init(i2c_master_bus_handle_t bus)
     vTaskDelay(pdMS_TO_TICKS(20));
     gpio_set_direction(GPIO_NUM_3, GPIO_MODE_INPUT);
     vTaskDelay(pdMS_TO_TICKS(60));
-    if (i2c_master_probe(bus, 0x5d, 50) != ESP_OK) return false;
     i2c_device_config_t config = {};
     config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
     config.device_address = 0x5d;
     config.scl_speed_hz = 100000;
-    if (i2c_master_bus_add_device(bus, &config, &touch) != ESP_OK) return false;
-    events = xQueueCreate(8, sizeof(KoRoFoInput));
-    return events && xTaskCreate(input_task, "korofo_input", 3072, nullptr, 3, nullptr) == pdPASS;
+    bool touch_ready = i2c_master_probe(bus, 0x5d, 50) == ESP_OK &&
+        i2c_master_bus_add_device(bus, &config, &touch) == ESP_OK;
+    if (xTaskCreate(input_task, "korofo_input", 3072, nullptr, 3, nullptr) != pdPASS) return false;
+    return touch_ready;
 }
 
 namespace {

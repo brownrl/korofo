@@ -40,6 +40,8 @@ Komoot credentials are optional for map use. `KOMOOT_SPORT` defaults to `mtb`; u
 
 The IO48/FUNC button cycles the frontlight through 0%, 33%, 66% and 100%. It starts off after each boot. Use **FUNC** in the emulator to try it.
 
+Press **BOOT** while KoRoFo is running to clean and redraw the current e-paper screen. The display may flash. The route and activity stay in memory. Holding BOOT during reset can enter firmware download mode.
+
 ## Map and Komoot
 
 The device requests H3 resolution 7 cells from the [offline map service](https://github.com/brownrl/offlinemaps). It verifies and caches H3D2 compressed tiles on the TF card. The map can use cached tiles without an internet connection. New cells and ready neighbors are downloaded when the service is available.

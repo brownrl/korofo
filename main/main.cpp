@@ -150,7 +150,9 @@ extern "C" void app_main()
         activity = updated;
         renderer_activity(activity.distance_metres / 1000, activity.can_save);
         KoRoFoInput input;
+        bool clean_requested = false;
         while (touch_input_take(input)) {
+            if (input.clean_screen) clean_requested = true;
             if (input.home) {
                 if (screen == Screen::Map) screen = Screen::Menu;
                 else if (screen == Screen::Komoot) { screen = Screen::Menu; ++request_id; downloading = false; }
@@ -247,6 +249,12 @@ extern "C" void app_main()
                 cell[0] = 0;
                 map_dirty = true;
             }
+        }
+
+        if (clean_requested) {
+            renderer_clean();
+            if (screen == Screen::Map) force_map = true;
+            else screen_dirty = true;
         }
 
         unsigned current_revision = map_service_revision();

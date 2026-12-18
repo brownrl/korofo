@@ -311,6 +311,24 @@ void status_bar(const KoRoFoStatus &s)
 
 }
 
+void renderer_clean()
+{
+    if (!pixels) return;
+    puts("KoRoFo cleaning the e-paper screen.");
+    epd_poweron();
+    // Update the driver's previous-frame buffer to white before redrawing.
+    epd_hl_set_all_white(&display);
+    enum EpdDrawError error = epd_hl_update_screen(&display, MODE_GC16, epd_ambient_temperature());
+    if (error == EPD_DRAW_SUCCESS) {
+        epd_clear();
+        first_refresh = false;
+    } else {
+        printf("KoRoFo screen clean failed (0x%x).\n", error);
+        first_refresh = true;
+    }
+    epd_poweroff();
+}
+
 bool renderer_init(i2c_master_bus_handle_t bus)
 {
     if (!bus) return false;

@@ -1,7 +1,10 @@
 #include "hardware.h"
 #include "komoot_profile.h"
+#include "gps_probe.h"
+#include "clock_sync.h"
 
 #include <cerrno>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +19,7 @@
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_netif.h"
+#include "esp_netif_sntp.h"
 #include "esp_rom_gpio.h"
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
@@ -33,6 +37,10 @@ KoRoFoStatus status = {false, 0, 0, 0, -1, false, false, false, -127, 0, 0, fals
 int64_t last_gps_us = 0;
 bool wifi_started = false;
 volatile bool wifi_has_ip = false;
+bool network_time_started = false;
+std::atomic_flag rtc_write_busy = ATOMIC_FLAG_INIT;
+int64_t last_rtc_sync = 0;
+int64_t last_rtc_sync_us = 0;
 
 i2c_master_dev_handle_t add_device(unsigned address)
 {
@@ -58,21 +66,53 @@ bool write_reg(i2c_master_dev_handle_t device, uint8_t reg, uint8_t value)
 
 int bcd(uint8_t value) { return (value >> 4) * 10 + (value & 15); }
 
-void set_utc(int year, int month, int day, int hour, int minute, int second)
+void save_external_time_to_rtc(time_t timestamp)
 {
-    if (year < 2024 || year > 2099 || month < 1 || month > 12 || day < 1 || day > 31 ||
-        hour > 23 || minute > 59 || second > 60) return;
-    auto leap = [](int y) { return y % 4 == 0 && (y % 100 != 0 || y % 400 == 0); };
-    const int month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    int64_t days = 0;
-    for (int y = 1970; y < year; y++) days += leap(y) ? 366 : 365;
-    for (int m = 1; m < month; m++) days += month_days[m-1] + (m == 2 && leap(year) ? 1 : 0);
-    days += day - 1;
-    const time_t timestamp = static_cast<time_t>(days * 86400 + hour * 3600 + minute * 60 + second);
-    if (timestamp > 1704067200) {
+    uint8_t registers[7], control;
+    if (!rtc || !clock_rtc_registers(timestamp, registers) || rtc_write_busy.test_and_set()) return;
+    // Avoid writing on every GPS sentence. Retry on failure and refresh periodically.
+    int64_t now_us = esp_timer_get_time();
+    int64_t elapsed = (now_us - last_rtc_sync_us) / 1000000;
+    if (last_rtc_sync && elapsed < 21600 &&
+        std::llabs(timestamp - last_rtc_sync - elapsed) <= 2) {
+        rtc_write_busy.clear();
+        return;
+    }
+    bool ok = read_reg(rtc, 0x00, &control, 1);
+    if (ok) {
+        ok = write_reg(rtc, 0x00, control | 0x20);
+        if (ok) {
+            uint8_t bytes[8] = {0x02};
+            memcpy(bytes + 1, registers, sizeof(registers));
+            ok = i2c_master_transmit(rtc, bytes, sizeof(bytes), 50) == ESP_OK;
+            // Restart the oscillator even if the register write failed.
+            bool restarted = write_reg(rtc, 0x00, control & ~0x20);
+            ok = ok && restarted;
+        }
+    }
+    if (ok) {
+        last_rtc_sync = timestamp;
+        last_rtc_sync_us = now_us;
+        puts("KoRoFo RTC updated from external time.");
+    } else puts("KoRoFo could not update RTC; will retry on the next time sync.");
+    rtc_write_busy.clear();
+}
+
+void save_network_time_task(void *)
+{
+    save_external_time_to_rtc(time(nullptr));
+    vTaskDelete(nullptr);
+}
+
+void set_utc(int year, int month, int day, int hour, int minute, int second, const char *source)
+{
+    const time_t timestamp = static_cast<time_t>(clock_utc_seconds(year, month, day, hour, minute, second));
+    if (clock_needs_update(time(nullptr), timestamp)) {
         timeval tv = {timestamp, 0};
         settimeofday(&tv, nullptr);
+        printf("KoRoFo clock synchronized from %s.\n", source);
     }
+    if (strcmp(source, "GPS") == 0 && timestamp > 1704067200) save_external_time_to_rtc(timestamp);
 }
 
 double nmea_coordinate(const char *text, const char *hemisphere)
@@ -85,20 +125,17 @@ double nmea_coordinate(const char *text, const char *hemisphere)
     return result;
 }
 
-void parse_nmea(char *line)
+bool parse_nmea(char *line)
 {
     char *star = strchr(line, '*');
-    if (!star || line[0] != '$' || strlen(star) < 3) return;
-    unsigned checksum = 0;
-    for (char *p = line + 1; p < star; p++) checksum ^= static_cast<unsigned char>(*p);
-    if (checksum != strtoul(star + 1, nullptr, 16)) return;
+    if (!gps_nmea_checksum_valid(line)) return false;
     *star = 0;
     char *fields[24] = {line};
     size_t count = 1;
     for (char *p = line; *p && count < 24; p++) {
         if (*p == ',') { *p = 0; fields[count++] = p + 1; }
     }
-    if (strlen(fields[0]) < 6) return;
+    if (strlen(fields[0]) < 6) return false;
     const char *type = fields[0] + strlen(fields[0]) - 3;
     if (strcmp(type, "GGA") == 0 && count > 7) {
         const int quality = atoi(fields[6]);
@@ -121,12 +158,14 @@ void parse_nmea(char *line)
         }
         portEXIT_CRITICAL(&status_lock);
     } else if (strcmp(type, "RMC") == 0 && count > 9 && fields[2][0] == 'A' &&
-               strlen(fields[1]) >= 6 && strlen(fields[9]) == 6 && time(nullptr) < 1704067200) {
+               strlen(fields[1]) >= 6 && strlen(fields[9]) == 6 &&
+               strspn(fields[1], "0123456789") >= 6 && strspn(fields[9], "0123456789") == 6) {
         const char *t = fields[1], *d = fields[9];
         set_utc(2000 + (d[4]-'0')*10 + d[5]-'0', (d[2]-'0')*10 + d[3]-'0',
                 (d[0]-'0')*10 + d[1]-'0', (t[0]-'0')*10 + t[1]-'0',
-                (t[2]-'0')*10 + t[3]-'0', (t[4]-'0')*10 + t[5]-'0');
+                (t[2]-'0')*10 + t[3]-'0', (t[4]-'0')*10 + t[5]-'0', "GPS");
     }
+    return true;
 }
 
 void gps_task(void *)
@@ -134,27 +173,48 @@ void gps_task(void *)
     char line[160];
     size_t length = 0;
     uint8_t byte;
+    GpsBaudProbe probe(esp_timer_get_time());
     while (true) {
+        if (probe.advance(esp_timer_get_time())) {
+            uart_set_baudrate(UART_NUM_1, probe.baud);
+            uart_flush_input(UART_NUM_1);
+            length = 0;
+            printf("KoRoFo GPS: trying %d baud.\n", probe.baud);
+        }
         if (uart_read_bytes(UART_NUM_1, &byte, 1, pdMS_TO_TICKS(100)) != 1) continue;
         if (byte == '$') { line[0] = '$'; length = 1; }
         else if (length && byte == '\n') {
             if (line[length-1] == '\r') length--;
             line[length] = 0;
-            parse_nmea(line);
+            if (parse_nmea(line) && !probe.locked) {
+                probe.locked = true;
+                printf("KoRoFo GPS: receiving NMEA at %d baud.\n", probe.baud);
+            }
             length = 0;
         } else if (length && length < sizeof(line)-1) line[length++] = byte;
         else length = 0;
     }
 }
 
-void wifi_event(void *, esp_event_base_t base, int32_t id, void *)
+void wifi_event(void *, esp_event_base_t base, int32_t id, void *event_data)
 {
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         wifi_has_ip = true;
         puts("KoRoFo Wi-Fi connected.");
+        if (!network_time_started) {
+            esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+            config.sync_cb = [](struct timeval *) {
+                puts("KoRoFo clock synchronized from network.");
+                if (xTaskCreate(save_network_time_task, "korofo_rtc", 3072, nullptr, 3, nullptr) != pdPASS)
+                    puts("KoRoFo could not schedule RTC update.");
+            };
+            if (esp_netif_sntp_init(&config) == ESP_OK) network_time_started = true;
+            else puts("KoRoFo network time initialization failed.");
+        }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_has_ip = false;
-        puts("KoRoFo Wi-Fi disconnected.");
+        const auto *event = static_cast<const wifi_event_sta_disconnected_t *>(event_data);
+        printf("KoRoFo Wi-Fi disconnected (reason %u).\n", event ? event->reason : 0);
     }
 }
 
@@ -291,7 +351,7 @@ void hardware_set_clock_from_rtc()
     uint8_t time[7];
     if (!read_reg(rtc, 0x02, time, sizeof(time)) || (time[0] & 0x80)) return;
     set_utc(2000 + bcd(time[6]), bcd(time[5] & 0x1f), bcd(time[3] & 0x3f),
-            bcd(time[2] & 0x3f), bcd(time[1] & 0x7f), bcd(time[0] & 0x7f));
+            bcd(time[2] & 0x3f), bcd(time[1] & 0x7f), bcd(time[0] & 0x7f), "RTC");
 }
 
 bool hardware_start_gps()
@@ -309,6 +369,16 @@ bool hardware_start_gps()
         uart_param_config(UART_NUM_1, &config) != ESP_OK ||
         uart_set_pin(UART_NUM_1, 43, 44, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) != ESP_OK) return false;
     return xTaskCreate(gps_task, "korofo_gps", 4096, nullptr, 4, nullptr) == pdPASS;
+}
+
+bool hardware_power_off()
+{
+    // LilyGO's BQ25896 shutdown sets BATFET_DIS (register 0x09, bit 5).
+    // The PMIC only cuts power when USB/VBUS is absent.
+    uint8_t vbus, control;
+    if (!read_reg(charger, 0x11, &vbus, 1) || (vbus & 0x80) ||
+        !read_reg(charger, 0x09, &control, 1)) return false;
+    return write_reg(charger, 0x09, control | 0x20);
 }
 
 void hardware_start_wifi(const KoRoFoSettings &settings)
@@ -348,7 +418,7 @@ KoRoFoStatus hardware_status()
         result.battery_percent = percent <= 100 ? percent : -1;
     }
     if (read_reg(charger, 0x0b, &value, 1)) result.charging = ((value >> 3) & 3) == 1 || ((value >> 3) & 3) == 2;
-    if (read_reg(charger, 0x11, &value, 1)) result.usb_connected = (value & 0xe0) != 0;
+    if (read_reg(charger, 0x11, &value, 1)) result.usb_connected = (value & 0x80) != 0;
     result.wifi_connected = wifi_has_ip;
     wifi_ap_record_t ap = {};
     if (wifi_started && wifi_has_ip && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) result.wifi_rssi = ap.rssi;

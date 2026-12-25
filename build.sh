@@ -3,8 +3,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 profile="${1:-emulator}"
-if [[ "$profile" != emulator && "$profile" != device ]]; then
-    printf 'Usage: %s [emulator|device]\n' "$0" >&2
+if [[ "$profile" != emulator && "$profile" != device && "$profile" != indoor-test ]]; then
+    printf 'Usage: %s [emulator|device|indoor-test]\n' "$0" >&2
     exit 2
 fi
 toolchain="${KOROFO_TOOLCHAIN_DIR:-$PWD/.toolchain}"
@@ -29,8 +29,14 @@ if ! cmp -s "$PWD/sdkconfig.defaults" "$build_dir/sdkconfig.defaults.snapshot"; 
     cp "$PWD/sdkconfig.defaults" "$build_dir/sdkconfig.defaults.snapshot"
 fi
 emulator_flag=OFF
-if [[ "$profile" == emulator ]]; then emulator_flag=ON; fi
+indoor_flag=OFF
+if [[ "$profile" != device ]]; then emulator_flag=ON; fi
+if [[ "$profile" == indoor-test ]]; then indoor_flag=ON; fi
 idf.py -C "$PWD" -B "$build_dir" -D "SDKCONFIG=$build_dir/sdkconfig" \
-    -D IDF_TARGET=esp32s3 -D "KOROFO_EMULATOR=$emulator_flag" merge-bin --fill-flash-size 16MB
+    -D IDF_TARGET=esp32s3 -D "KOROFO_EMULATOR=$emulator_flag" \
+    -D "KOROFO_INDOOR_TEST=$indoor_flag" merge-bin --fill-flash-size 16MB
 cp "$build_dir/merged-binary.bin" "$build_dir/korofo-$profile.bin"
+if [[ "$profile" == indoor-test ]]; then
+    "$PWD/tools/make-indoor-test-card.sh" "$build_dir/indoor-test-card.img"
+fi
 printf 'Built %s\n' "$build_dir/korofo-$profile.bin"

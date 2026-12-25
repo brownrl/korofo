@@ -6,6 +6,7 @@
 #include <cstring>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <atomic>
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
@@ -26,6 +27,7 @@ struct Tile { char cell[20], url[1024], sha[65]; size_t size; };
 QueueHandle_t requests = nullptr;
 KoRoFoSettings config = {};
 unsigned revision = 0;
+std::atomic<bool> stop_requested{false}, worker_stopped{true};
 
 bool valid_cell(const char *s)
 {
@@ -183,12 +185,12 @@ bool ensure_tile(const Tile &tile)
 void service_task(void *)
 {
     char *body = static_cast<char *>(heap_caps_malloc(MAX_JSON + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!body) { puts("KoRoFo map service: no JSON buffer."); vTaskDelete(nullptr); return; }
+    if (!body) { puts("KoRoFo map service: no JSON buffer."); worker_stopped = true; vTaskDelete(nullptr); return; }
     MapRequestLimit limit;
     Request active = {};
     bool pending = false;
     TickType_t retry_at = 0;
-    while (true) {
+    while (!stop_requested) {
         Request incoming = {};
         if (xQueueReceive(requests, &incoming, 0) == pdTRUE) {
             active = incoming; pending = true; retry_at = 0;
@@ -238,6 +240,7 @@ void service_task(void *)
             const cJSON *cells = cJSON_GetObjectItemCaseSensitive(payload, "cells");
             const cJSON *item = nullptr;
             cJSON_ArrayForEach(item, cells) {
+                if (stop_requested) break;
                 Request newer;
                 if (xQueuePeek(requests, &newer, 0) == pdTRUE) break;
                 Tile neighbor = {};
@@ -250,6 +253,9 @@ void service_task(void *)
         }
         cJSON_Delete(payload);
     }
+    heap_caps_free(body);
+    worker_stopped = true;
+    vTaskDelete(nullptr);
 }
 }
 
@@ -264,7 +270,18 @@ bool map_service_start(const KoRoFoSettings &settings)
     if (!settings.maps_url[0] || !settings.ssid[0]) return false;
     config = settings;
     requests = xQueueCreate(1, sizeof(Request));
-    return requests && xTaskCreate(service_task, "korofo_maps", 12288, nullptr, 3, nullptr) == pdPASS;
+    if (!requests) return false;
+    stop_requested = false;
+    worker_stopped = false;
+    if (xTaskCreate(service_task, "korofo_maps", 12288, nullptr, 3, nullptr) == pdPASS) return true;
+    worker_stopped = true;
+    return false;
+}
+
+void map_service_stop()
+{
+    stop_requested = true;
+    while (!worker_stopped) vTaskDelay(pdMS_TO_TICKS(100));
 }
 
 void map_service_request(double latitude, double longitude, const char *cell)

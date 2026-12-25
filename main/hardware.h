@@ -40,3 +40,4 @@ bool hardware_start_gps();
 void hardware_start_wifi(const KoRoFoSettings &settings);
 KoRoFoStatus hardware_status();
 void hardware_set_clock_from_rtc();
+bool hardware_power_off();

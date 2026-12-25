@@ -74,6 +74,9 @@ int main()
     assert(repaired.open() && repaired.can_save());
     assert(repaired.reset() && !repaired.can_save() && repaired.point_count() == 0);
     assert(read(first) == xml);
+    ActivityStore fresh(dir.c_str());
+    assert(fresh.open() && fresh.point_count() == 0 && fresh.distance_metres() == 0);
+    assert(read(first) == xml); // Clearing the active ride never removes saved rides.
     assert(!repaired.save(second));
     ActivityStore road(dir.c_str(), "racebike", "Road & Gravel <Ride>");
     assert(road.open());

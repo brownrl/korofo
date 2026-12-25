@@ -2,6 +2,10 @@
 
 KoRoFo is standalone ESP-IDF firmware for the LilyGO T5 E-Paper S3 Pro H752-01. It boots directly into a 300 m wide, heading-up map. The Home menu provides Save, Reset and a Komoot list of five planned routes per page. An active GPX route is held in memory.
 
+The top bar shows battery and GPS/Wi-Fi status, with an asterisk while USB is connected. The double-height bottom bar shows the ridden distance, local time and remaining route distance without vertical separators. The route field shows `--.-` when no route is loaded or the remaining distance is unavailable. Distances are in kilometres, without a unit label. The bar uses large bold text, narrowing or reducing it for unusually long values so fields remain readable.
+
+The three bottom-bar cells reserve room for the distance, a 24-hour time such as `03:05`, and remaining route distance such as `12.3`. The ridden-distance field reserves space through 999.9 kilometres. Values above that are displayed as 999.9; the actual recorded distance is not capped. Unusually long route values may require a smaller font.
+
 Read the [working baseline](BASELINE.md), [previous baseline](BASELINE_2026-12-17.md) and [heading-up notes](HEADING_UP.md) for behavior and verification history.
 
 ## Build
@@ -17,7 +21,7 @@ Install Git and Python 3.9 through 3.13, then run from the repository root.
 
 Setup downloads ESP-IDF 5.5.6 and a pinned EPDiy revision, applies the H752-01 board patch, and installs the required tools. Build outputs are in `build/emulator/` and `build/device/`. Set `T5_IDF_PYTHON` to select a Python interpreter. An existing compatible toolchain can be selected with an absolute `KOROFO_TOOLCHAIN_DIR` path.
 
-The emulator build uses an 8 MHz display clock. The device build uses 17 MHz. The physical board has not yet been tested.
+The emulator build uses an 8 MHz display clock. The device build uses 17 MHz. A physical-board test confirmed TF-card mounting, an L76K GPS fix, map rendering, network time synchronization and a Komoot route list. Physical power-off and restart still need verification.
 
 ## TF card
 
@@ -42,17 +46,23 @@ The IO48/FUNC button cycles the frontlight through 0%, 33%, 66% and 100%. It sta
 
 Press **BOOT** while KoRoFo is running to clean and redraw the current e-paper screen. The display may flash. The route and activity stay in memory. Holding BOOT during reset can enter firmware download mode.
 
+Select **Power Off** in the main menu while running on battery. KoRoFo returns to the map, finishes pending activity and map-card writes, and clears the active ride journal and loaded route. It then draws **powered** and **off** in the center, keeping the map and final status bars visible, before asking the charger to cut battery power. Disconnect USB first; USB supplies power independently. The e-paper image remains visible after power-off. Hold **PWR** briefly to start a fresh ride. Previously saved GPX files and routes in Komoot are unaffected; power-off does not save or upload the active ride.
+
+GPS auto-detection listens at 38400 and 9600 baud for the supported MIA-M10Q and L76K receivers. The device synchronizes its clock from a valid GPS fix or, when connected, network time. It writes that time to the hardware RTC in UTC and reads the RTC at startup. The RTC keeps time while it has power. If its supply is lost, GPS or network time is needed to set it again. The default display timezone is Central European time; configure `TZ` on the TF card to change it. LoRa does not supply time on its own.
+
 ## Map and Komoot
 
 The device requests H3 resolution 7 cells from the [offline map service](https://github.com/brownrl/offlinemaps). It verifies and caches H3D2 compressed tiles on the TF card. The map can use cached tiles without an internet connection. New cells and ready neighbors are downloaded when the service is available.
 
-Press Home to open the menu. Tap Komoot to load planned routes sorted by date. The `X`, `<<` and `>>` touch controls go back, to the previous page and to the next page. Home returns one screen. Tap a route’s right arrow to download its GPX and return to the menu. The menu shows the loaded route’s name, distance and elevation gain. Remove frees the device’s copy without changing Komoot. Flip toggles an in-memory flag and turns black when enabled. The loaded GPX is held in RAM, limited to 2 MB, and is lost on reboot. The map shows directional chevrons every 50 m and start/end markers. The bottom-right bar shows remaining / total distance while a route is loaded, or a dash for the remaining distance when more than 50 m off route. Flip reverses the displayed direction and remaining-distance calculation. The native C++ client follows the login, listing and GPX export requests used by kompy. Komoot may change these endpoints.
+Press Home to open the menu. Tap Komoot to load planned routes sorted by date. The `X`, `<<` and `>>` touch controls go back, to the previous page and to the next page. Home returns one screen. Tap a route’s right arrow to download its GPX and return to the menu. The menu shows the loaded route’s name, distance and elevation gain. Remove frees the device’s copy without changing Komoot. Flip toggles an in-memory flag and turns black when enabled. The loaded GPX is held in RAM, limited to 2 MB, and is lost on reboot. The map shows directional chevrons every 50 m and start/end markers. The bottom-right field shows remaining distance, or `--.-` when no route is loaded, a fix is unavailable or the nearest route sample is more than 50 m away. Flip reverses the displayed direction and remaining-distance calculation. The native C++ client follows the login, listing and GPX export requests used by kompy. Komoot may change these endpoints.
 
-GPS activity recording starts automatically with a valid fix. The bottom status bar always shows total distance to one decimal kilometre on the map and menu screens. It first changes from 0.0 KM at roughly 50 m, with updates at most every five seconds. Save has a black X across it and is inactive at or below 1 km. Above 1 km the X disappears and Save becomes active. It exports a GPX to `/ACTIVITIES`, clears the active recording and attempts the Komoot upload. Reset clears the active recording without saving or uploading. Activity results are logged to the serial console without adding messages to the menu.
+GPS activity recording starts automatically with a valid fix. The bottom status bar always shows total distance to one decimal kilometre on the map and menu screens. It first changes from 0.0 at roughly 50 m, with updates at most every five seconds. Save has a black X across it and is inactive at or below 1 km. Above 1 km the X disappears and Save becomes active. It exports a GPX to `/ACTIVITIES`, clears the active recording and attempts the Komoot upload. Reset clears the active recording without saving or uploading. Activity results are logged to the serial console without adding messages to the menu.
 
 Activity GPX exports omit elevation entirely, including when exporting an older recording that contains GPS altitude. Komoot says it supplies elevation from its own data when an imported file has no elevation values. See [Komoot’s import guidance](https://support.komoot.com/hc/en-us/articles/10207928895386-Edit-completed-activities).
 
 To test in the companion T5 emulator, load the emulator binary and a FAT card image containing `SETTINGS.INI`, then enable simulated GPS and configure the emulator's network relay. The emulator and card-image tooling are maintained separately.
+
+For offline indoor route testing, run `./build.sh indoor-test`. In the Mac emulator select `build/indoor-test/korofo-indoor-test.bin` and `build/indoor-test/indoor-test-card.img` as custom images, then enable simulated GPS. The build loads a synthetic route near the default simulated position. Use Home and Flip to reverse it, and move the GPS marker to test progress. This build is for the emulator only.
 
 ## Map data
 

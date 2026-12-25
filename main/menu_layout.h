@@ -1,8 +1,9 @@
 #pragma once
+#include "status_bar_layout.h"
 
 // Shared by the renderer and touch hit testing, in portrait screen pixels.
 namespace KoRoFoMenu {
-constexpr int bar = 38;
+constexpr int bar = KoRoFoStatusBar::bottom_height;
 struct Rect {
     int x, y, w, h;
     bool contains(unsigned px, unsigned py) const {
@@ -15,11 +16,12 @@ constexpr Rect reset = {276, 136, 240, 100};
 constexpr int menu_divider_y = 266;
 constexpr Rect komoot = {24, 300, 492, 100};
 constexpr int route_top_y = 432, route_bottom_y = 565;
-constexpr Rect back = {24, 846, 130, 70};
-constexpr Rect previous = {166, 846, 202, 70};
-constexpr Rect next = {380, 846, 136, 70};
+constexpr Rect back = {24, 805, 130, 70};
+constexpr Rect previous = {166, 805, 202, 70};
+constexpr Rect next = {380, 805, 136, 70};
 constexpr Rect retry = {170, 590, 200, 80};
 constexpr Rect flip = {24, 590, 240, 90};
 constexpr Rect remove = {276, 590, 240, 90};
+constexpr Rect power_off = {24, 750, 492, 80};
 constexpr Rect route_arrow(unsigned index) { return {452, 132 + static_cast<int>(index) * 140, 64, 78}; }
 }

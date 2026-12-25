@@ -5,6 +5,7 @@
 #include <ctime>
 
 #include "esp_timer.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hardware.h"
@@ -20,6 +21,11 @@
 #include "touch_input.h"
 #include "activity_service.h"
 
+#ifdef KOROFO_INDOOR_TEST
+bool indoor_test_load_route();
+void indoor_test_report_progress(const GpxRouteProgress &progress, bool flipped);
+#endif
+
 namespace {
 enum class Screen { Map, Menu, Komoot };
 
@@ -31,8 +37,8 @@ bool status_changed(const KoRoFoStatus &a, const KoRoFoStatus &b)
     auto gps_level = [](const KoRoFoStatus &s) {
         return s.gps_fix ? fmin(4, fmax(1, s.satellites / 3)) : 0;
     };
-    return a.battery_percent != b.battery_percent || a.charging != b.charging ||
-           a.usb_connected != b.usb_connected || wifi_level(a) != wifi_level(b) || gps_level(a) != gps_level(b);
+    return a.battery_percent != b.battery_percent || a.usb_connected != b.usb_connected ||
+           wifi_level(a) != wifi_level(b) || gps_level(a) != gps_level(b);
 }
 
 bool route_display_changed(const GpxRouteProgress &a, const GpxRouteProgress &b)
@@ -89,6 +95,13 @@ extern "C" void app_main()
     if (!touch_input_init(korofo_i2c_bus())) puts("KoRoFo touch input unavailable.");
     if (!komoot_service_start(settings)) puts("KoRoFo Komoot service could not start.");
     if (!activity_start(settings.komoot_sport, settings.komoot_activity_name)) puts("KoRoFo activity service could not start.");
+
+#ifdef KOROFO_INDOOR_TEST
+    if (!indoor_test_load_route()) {
+        renderer_message("Indoor test route failed to load");
+        return;
+    }
+#endif
 
     char cell[20] = {};
     KoRoFoStatus last = hardware_status();
@@ -174,6 +187,46 @@ extern "C" void app_main()
                 } else if (KoRoFoMenu::komoot.contains(input.x, input.y)) {
                     screen = Screen::Komoot;
                     request_page(0);
+                } else if (KoRoFoMenu::power_off.contains(input.x, input.y)) {
+                    if (current.usb_connected) {
+                        renderer_message("Disconnect USB, then select Power Off");
+                        vTaskDelay(pdMS_TO_TICKS(2000));
+                        screen_dirty = true;
+                    } else {
+                        // Return to the map before waiting for pending card writes.
+                        KoRoFoStatus view = current;
+                        double heading = drawn_heading;
+                        if (view.gps_fix && navigation.initialized) {
+                            view.latitude = navigation.latitude;
+                            view.longitude = navigation.longitude;
+                            heading = navigation.heading;
+                        } else if (!view.gps_fix && drawn.gps_fix) {
+                            // Keep the last displayed map even if the fix was lost in the menu.
+                            view = drawn;
+                        }
+                        char map_cell[20] = {};
+                        if (view.gps_fix) map_cell_at(view.latitude, view.longitude, map_cell, sizeof(map_cell));
+                        renderer_map(view, map_cell, heading);
+                        ActivityStatus final_activity = {};
+                        if (!activity_stop_and_reset(final_activity)) {
+                            renderer_message("Could not clear ride. Restarting.");
+                            vTaskDelay(pdMS_TO_TICKS(3000));
+                            esp_restart();
+                        }
+                        map_service_stop();
+                        // Keep the final map and statistics visible, even though
+                        // the active ride and in-memory route are now discarded.
+                        loaded_route_clear();
+                        renderer_activity(final_activity.distance_metres / 1000, final_activity.can_save);
+                        renderer_status(hardware_status());
+                        renderer_distance();
+                        renderer_powered_off();
+                        hardware_power_off();
+                        // If the charger could not cut power, restart the stopped services.
+                        vTaskDelay(pdMS_TO_TICKS(5000));
+                        renderer_message("Power off failed. Restarting.");
+                        esp_restart();
+                    }
                 }
             } else if (input.touch && screen == Screen::Komoot) {
                 if (KoRoFoMenu::back.contains(input.x, input.y)) {
@@ -230,6 +283,9 @@ extern "C" void app_main()
             progress_fix_us = current.gps_fix_us;
             progress_dirty = false;
             renderer_route_progress(progress);
+#ifdef KOROFO_INDOOR_TEST
+            indoor_test_report_progress(progress, route && route->flipped);
+#endif
         }
         char current_cell[20] = {};
         if (current.gps_fix && map_cell_at(current.latitude, current.longitude, current_cell, sizeof(current_cell))) {
@@ -287,19 +343,20 @@ extern "C" void app_main()
             force_map = false;
             screen_dirty = false;
             last = current;
-        } else if ((status_changed(current, last) || time(nullptr) / 60 != last_minute) &&
+        } else if (status_changed(current, last) &&
                    now - last_status_refresh >= 5000000) {
             renderer_status(current);
             last_status_refresh = esp_timer_get_time();
-            last_minute = time(nullptr) / 60;
             last = current;
         }
         long tenths = lround(activity.distance_metres / 100.0);
-        if ((tenths != drawn_tenths || route_display_changed(progress, drawn_progress)) &&
+        if ((tenths != drawn_tenths || route_display_changed(progress, drawn_progress) ||
+             time(nullptr) / 60 != last_minute) &&
             now - last_distance_refresh >= 5000000) {
             renderer_distance();
             drawn_tenths = tenths;
             drawn_progress = progress;
+            last_minute = time(nullptr) / 60;
             last_distance_refresh = esp_timer_get_time();
         }
         vTaskDelay(pdMS_TO_TICKS(500));

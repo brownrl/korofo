@@ -5,17 +5,20 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <atomic>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 
 namespace {
-enum class Kind { Fix, Save, Reset };
+enum class Kind { Fix, Save, Reset, Stop };
 struct Command { Kind kind; ActivityFix fix; };
 QueueHandle_t commands = nullptr;
 portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 ActivityStatus state = {};
+std::atomic<bool> worker_stopped{true};
+std::atomic<bool> stop_reset_succeeded{false};
 char activity_sport[32] = "mtb";
 char activity_name[KOMOOT_ACTIVITY_NAME_SIZE] = "MTB Ride";
 
@@ -39,6 +42,15 @@ void worker(void *)
     publish(store);
     Command command;
     while (xQueueReceive(commands, &command, portMAX_DELAY) == pdTRUE) {
+        if (command.kind == Kind::Stop) {
+            // Save and fix commands ahead of Stop finish first. Keep the final
+            // published distance for the powered-off screen, then clear the
+            // journal so the next boot starts a fresh ride.
+            stop_reset_succeeded = store.reset();
+            if (stop_reset_succeeded) puts("KoRoFo active ride cleared for shutdown.");
+            else puts("KoRoFo could not clear active ride for shutdown.");
+            break;
+        }
         if (!ready) continue;
         if (command.kind == Kind::Fix) {
             if (!store.record(command.fix)) {
@@ -63,6 +75,8 @@ void worker(void *)
             publish(store, true);
         }
     }
+    worker_stopped = true;
+    vTaskDelete(nullptr);
 }
 
 bool request(Kind kind)
@@ -87,12 +101,25 @@ bool activity_start(const char *sport, const char *name)
     snprintf(activity_sport, sizeof(activity_sport), "%s", komoot_sport_valid(sport) ? sport : "mtb");
     snprintf(activity_name, sizeof(activity_name), "%s", komoot_activity_name_valid(name) ? name : "MTB Ride");
     commands = xQueueCreate(128, sizeof(Command));
+    stop_reset_succeeded = false;
+    worker_stopped = false;
     if (!commands || xTaskCreate(worker, "korofo_activity", 8192, nullptr, 3, nullptr) != pdPASS) {
+        worker_stopped = true;
         if (commands) vQueueDelete(commands);
         commands = nullptr;
         return false;
     }
     return true;
+}
+bool activity_stop_and_reset(ActivityStatus &final_status)
+{
+    if (!commands || worker_stopped) return false;
+    Command command = {};
+    command.kind = Kind::Stop;
+    if (xQueueSend(commands, &command, portMAX_DELAY) != pdTRUE) return false;
+    while (!worker_stopped) vTaskDelay(pdMS_TO_TICKS(100));
+    final_status = activity_status();
+    return stop_reset_succeeded;
 }
 bool activity_submit_fix(const ActivityFix &fix)
 {

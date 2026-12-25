@@ -12,7 +12,11 @@
 #include "firasans_20.h"
 #include "fonts/fira_bold_16.h"
 #include "fonts/fira_bold_20.h"
+#include "fonts/fira_bold_status_24.h"
+#include "fonts/fira_bold_status_24_narrow.h"
+#include "fonts/fira_bold_powered_off.h"
 #include "menu_layout.h"
+#include "status_bar_layout.h"
 #include "loaded_route.h"
 #include "esp_heap_caps.h"
 #include "h3/h3api.h"
@@ -23,8 +27,10 @@
 #include "map_service.h"
 
 namespace {
-constexpr int WIDTH = 540, HEIGHT = 960, BAR = 38;
-constexpr int MAP_BOTTOM = HEIGHT - BAR;
+constexpr int WIDTH = KoRoFoStatusBar::width, HEIGHT = KoRoFoStatusBar::height;
+constexpr int BAR = KoRoFoStatusBar::top_height;
+constexpr int BOTTOM_BAR = KoRoFoStatusBar::bottom_height;
+constexpr int MAP_BOTTOM = KoRoFoStatusBar::bottom_y;
 constexpr float VIEW_WIDTH_METRES = 300.0f;
 constexpr double ANCHOR_X = WIDTH / 2.0;
 constexpr double ANCHOR_Y = BAR + (MAP_BOTTOM - BAR) * 2.0 / 3.0;
@@ -98,6 +104,17 @@ void map_line(float x0, float y0, float x1, float y1, uint8_t color = BLACK)
         else { x = WIDTH-1; y = y0 + (y1-y0) * (x-x0) / (x1-x0); }
         if (code == a) { x0 = x; y0 = y; } else { x1 = x; y1 = y; }
     }
+}
+
+void map_road_line(float x0, float y0, float x1, float y1)
+{
+    // Draw the neighboring pixel along the minor axis. This keeps roads two
+    // pixels wide at every heading without changing route or marker strokes.
+    map_line(x0, y0, x1, y1);
+    if (std::fabs(x1 - x0) >= std::fabs(y1 - y0))
+        map_line(x0, y0 + 1, x1, y1 + 1);
+    else
+        map_line(x0 + 1, y0, x1 + 1, y1);
 }
 
 void overlay_stroke(float x0, float y0, float x1, float y1, int radius, uint8_t color)
@@ -230,7 +247,7 @@ unsigned draw_tile(H3Index cell, const KoRoFoStatus &status, const MapRotation &
             x += i16(decoded + offset); y += i16(decoded + offset + 2); offset += 4;
             MapPoint screen = rotation.screen_point({x - position.x, y - position.y}, ANCHOR_X, ANCHOR_Y, scale);
             float sx = screen.x, sy = screen.y;
-            if (i) map_line(previous_x, previous_y, sx, sy);
+            if (i) map_road_line(previous_x, previous_y, sx, sy);
             previous_x = sx; previous_y = sy;
         }
         if (count >= 2) drawn++;
@@ -247,35 +264,84 @@ void bars(int x, int level)
     }
 }
 
-void distance_bar()
+int status_text_width(const EpdFont &face, const char *value)
 {
-    rect(0, MAP_BOTTOM, WIDTH, BAR, WHITE);
-    rect(0, MAP_BOTTOM, WIDTH, 1, BLACK);
-    char distance[32];
-    snprintf(distance, sizeof(distance), "%.1f KM", activity_km);
     EpdFontProperties font = epd_font_properties_default();
-    // EPDiy draws each glyph from baseline - top. Its text-bounds helper
-    // uses the opposite vertical convention, so use the drawing coordinates.
+    int x = 0, y = 0, x1, y1, width, height;
+    epd_get_text_bounds(&face, value, &x, &y, &x1, &y1, &width, &height, &font);
+    return width;
+}
+
+int four_digit_field_width(const EpdFont &face, char separator)
+{
+    // Reserve room for four digits and a separator, including the widest
+    // advances and final glyph overhang in this font.
+    int widest_advance = 0, widest_last = 0;
+    for (char digit = '0'; digit <= '9'; ++digit) {
+        const EpdGlyph *glyph = epd_get_glyph(&face, digit);
+        if (!glyph) continue;
+        widest_advance = std::max(widest_advance, static_cast<int>(glyph->advance_x));
+        widest_last = std::max(widest_last, std::max(static_cast<int>(glyph->advance_x),
+                                                     static_cast<int>(glyph->left + glyph->width)));
+    }
+    const EpdGlyph *glyph = epd_get_glyph(&face, separator);
+    return 3 * widest_advance + (glyph ? glyph->advance_x : 0) + widest_last;
+}
+
+int status_text_baseline(const EpdFont &face)
+{
+    // EPDiy draws a glyph at baseline - top; its bounds helper uses a different vertical convention.
     int top = 0, bottom = 0;
-    for (const char *p = "0123456789. KM"; *p; ++p) {
-        const EpdGlyph *glyph = epd_get_glyph(&FiraSans_12, *p);
+    for (const char *p = "0123456789. KM/:-e+"; *p; ++p) {
+        const EpdGlyph *glyph = epd_get_glyph(&face, *p);
         if (!glyph || !glyph->height) continue;
         top = std::min(top, -static_cast<int>(glyph->top));
         bottom = std::max(bottom, -static_cast<int>(glyph->top) + glyph->height);
     }
-    int x = 12, y = MAP_BOTTOM + 1 + (BAR - 1 - (bottom - top)) / 2 - top;
-    epd_write_string(&FiraSans_12, distance, &x, &y, pixels, &font);
-    if (route_progress.has_route) {
-        char route_distance[48];
-        if (route_progress.on_route)
-            snprintf(route_distance, sizeof(route_distance), "%.1f / %.1f KM",
-                     route_progress.remaining / 1000, route_progress.total / 1000);
-        else snprintf(route_distance, sizeof(route_distance), "- / %.1f KM", route_progress.total / 1000);
-        font.flags = EPD_DRAW_ALIGN_RIGHT;
-        x = WIDTH - 12;
-        y = MAP_BOTTOM + 1 + (BAR - 1 - (bottom - top)) / 2 - top;
-        epd_write_string(&FiraSans_12, route_distance, &x, &y, pixels, &font);
+    return MAP_BOTTOM + 1 + (BOTTOM_BAR - 1 - (bottom - top)) / 2 - top;
+}
+
+void distance_bar()
+{
+    rect(0, MAP_BOTTOM, WIDTH, BOTTOM_BAR, WHITE);
+    rect(0, MAP_BOTTOM, WIDTH, 1, BLACK);
+    char distance[32], clock[8] = "--:--", route[48] = "--.-";
+    snprintf(distance, sizeof(distance), "%.1f", KoRoFoStatusBar::display_distance_km(activity_km));
+    const time_t now = time(nullptr);
+    tm local = {};
+    if (now > 1704067200 && localtime_r(&now, &local)) strftime(clock, sizeof(clock), "%H:%M", &local);
+    if (route_progress.has_route && route_progress.on_route)
+        snprintf(route, sizeof(route), "%.1f", route_progress.remaining / 1000);
+
+    // Reserve all three cells even without a route, keeping the clock centered.
+    const EpdFont *faces[] = {&FiraBold_Status24, &FiraBold_Status24Narrow, &FiraBold_20, &FiraBold_16};
+    const EpdFont *face = nullptr;
+    KoRoFoStatusBar::Layout layout;
+    for (const EpdFont *candidate : faces) {
+        int route_width = std::max(four_digit_field_width(*candidate, '.'), status_text_width(*candidate, route));
+        if (KoRoFoStatusBar::place(four_digit_field_width(*candidate, '.'),
+                                  four_digit_field_width(*candidate, ':'), route_width, layout)) {
+            face = candidate;
+            break;
+        }
     }
+    if (!face) {
+        // Extremely large route values use a compact format to keep all fields inside the bar.
+        if (route_progress.has_route && route_progress.on_route)
+            snprintf(route, sizeof(route), "%.2g", route_progress.remaining / 1000);
+        face = &FiraBold_16;
+        int route_width = std::max(four_digit_field_width(*face, '.'), status_text_width(*face, route));
+        if (!KoRoFoStatusBar::place(four_digit_field_width(*face, '.'),
+                                   four_digit_field_width(*face, ':'), route_width, layout)) return;
+    }
+    const int baseline = status_text_baseline(*face);
+    EpdFontProperties font = epd_font_properties_default();
+    int x = layout.distance_x, y = baseline;
+    epd_write_string(face, distance, &x, &y, pixels, &font);
+    x = layout.time_x + (four_digit_field_width(*face, ':') - status_text_width(*face, clock)) / 2; y = baseline;
+    epd_write_string(face, clock, &x, &y, pixels, &font);
+    x = WIDTH - KoRoFoStatusBar::distance_inset - status_text_width(*face, route); y = baseline;
+    epd_write_string(face, route, &x, &y, pixels, &font);
 }
 
 void status_bar(const KoRoFoStatus &s)
@@ -283,28 +349,20 @@ void status_bar(const KoRoFoStatus &s)
     rect(0, 0, WIDTH, BAR, WHITE);
     rect(0, BAR-1, WIDTH, 1, BLACK);
     // Battery outline and terminal.
-    rect(8, 11, 29, 15, BLACK); rect(10, 13, 25, 11, WHITE); rect(37, 15, 3, 7, BLACK);
-    if (s.battery_percent >= 0) rect(11, 14, (23 * s.battery_percent) / 100, 9, BLACK);
+    rect(11, 11, 29, 15, BLACK); rect(13, 13, 25, 11, WHITE); rect(40, 15, 3, 7, BLACK);
+    if (s.battery_percent >= 0) rect(14, 14, (23 * s.battery_percent) / 100, 9, BLACK);
     char battery[12];
     if (s.battery_percent >= 0) snprintf(battery, sizeof(battery), "%d%%", s.battery_percent);
     else snprintf(battery, sizeof(battery), "--");
-    text(battery, 45, 26);
-    if (s.charging) {
-        for (int dx = 0; dx < 3; dx++) {
-            epd_draw_line(113 + dx, 6, 105 + dx, 19, BLACK, pixels);
-            epd_draw_line(105 + dx, 19, 114 + dx, 19, BLACK, pixels);
-            epd_draw_line(114 + dx, 19, 107 + dx, 32, BLACK, pixels);
-        }
-    } else if (s.usb_connected) text("USB", 104, 26);
-    char clock[8] = "--:--";
-    time_t now = time(nullptr);
-    tm local = {};
-    if (now > 1704067200 && localtime_r(&now, &local)) strftime(clock, sizeof(clock), "%H:%M", &local);
-    text(clock, 156, 26);
-    text("GPS", 267, 26);
+    text(battery, 48, 28);
+    if (s.usb_connected) text("*", 108, 28);
+#ifdef KOROFO_INDOOR_TEST
+    text("TEST", 150, 28);
+#endif
+    text("GPS", 267, 28);
     int gps_level = s.gps_fix ? std::min(4, std::max(1, s.satellites / 3)) : 0;
     bars(320, gps_level);
-    text("WiFi", 394, 26);
+    text("WiFi", 394, 28);
     int wifi_level = !s.wifi_connected ? 0 : s.wifi_rssi >= -55 ? 4 : s.wifi_rssi >= -65 ? 3 : s.wifi_rssi >= -75 ? 2 : 1;
     bars(451, wifi_level);
 }
@@ -399,6 +457,36 @@ void renderer_map(const KoRoFoStatus &status, const char *cell, double heading)
     refresh();
 }
 
+void renderer_powered_off()
+{
+    if (!pixels || first_refresh) return;
+    EpdFontProperties font = epd_font_properties_default();
+    font.flags = EPD_DRAW_ALIGN_CENTER;
+    const int offsets[][2] = {{-3, 0}, {3, 0}, {0, -3}, {0, 3},
+                              {-2, -2}, {-2, 2}, {2, -2}, {2, 2}};
+    const char *lines[] = {"powered", "off"};
+    const int baselines[] = {HEIGHT / 2 - 20, HEIGHT / 2 + 80};
+    // A small white outline keeps the lettering legible without clearing the map.
+    font.fg_color = 15;
+    for (unsigned line = 0; line < 2; ++line) {
+        for (const auto &offset : offsets) {
+            int x = WIDTH / 2 + offset[0], y = baselines[line] + offset[1];
+            epd_write_string(&FiraBold_PoweredOff, lines[line], &x, &y, pixels, &font);
+        }
+    }
+    font.fg_color = 0;
+    for (unsigned line = 0; line < 2; ++line) {
+        int x = WIDTH / 2, y = baselines[line];
+        epd_write_string(&FiraBold_PoweredOff, lines[line], &x, &y, pixels, &font);
+    }
+    EpdRect area = {0, HEIGHT / 2 - 110, WIDTH, 220};
+    epd_poweron();
+    const enum EpdDrawError error = epd_hl_update_area(&display, MODE_DU, epd_ambient_temperature(), area);
+    epd_poweroff();
+    if (error == EPD_DRAW_SUCCESS) puts("KoRoFo powered-off label displayed.");
+    else printf("KoRoFo powered-off label update failed (0x%x).\n", error);
+}
+
 void renderer_status(const KoRoFoStatus &status)
 {
     if (!pixels || first_refresh) return;
@@ -422,7 +510,7 @@ void renderer_distance()
 {
     if (!pixels || first_refresh) return;
     distance_bar();
-    EpdRect area = {0, MAP_BOTTOM, WIDTH, BAR};
+    EpdRect area = {0, MAP_BOTTOM, WIDTH, BOTTOM_BAR};
     epd_poweron();
     enum EpdDrawError error = epd_hl_update_area(&display, MODE_DU, epd_ambient_temperature(), area);
     epd_poweroff();
@@ -565,6 +653,7 @@ void renderer_menu(const KoRoFoStatus &status)
         button(KoRoFoMenu::flip, "Flip", true, loaded->flipped);
         button(KoRoFoMenu::remove, "Remove");
     }
+    button(KoRoFoMenu::power_off, "Power Off");
     refresh();
 }
 
@@ -596,7 +685,7 @@ void renderer_komoot(const KoRoFoStatus &status, const KomootPage &page, bool lo
     }
     char number[32];
     snprintf(number, sizeof(number), "Page %u", page.page + 1);
-    text(number, 24, 826);
+    text(number, 24, 795);
     button(KoRoFoMenu::back, "X");
     button(KoRoFoMenu::previous, "<<", !loading && !downloading && !(download_error && download_error[0]) && page.page > 0);
     button(KoRoFoMenu::next, ">>", !loading && !downloading && !(download_error && download_error[0]) && !page.error[0] && page.has_next);

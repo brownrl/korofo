@@ -68,13 +68,13 @@ Activity GPX exports omit elevation entirely, including when exporting an older 
 
 To test in the companion T5 emulator, load the emulator binary and a FAT card image containing `SETTINGS.INI`, then enable simulated GPS and configure the emulator's network relay. The emulator and card-image tooling are maintained separately.
 
-The companion emulator can run a repeating 10 km/h ride with **Start 10 km/h ride** after GPS is ready. It turns every 30 seconds. The changes for this control are preserved in [the emulator patch](tools/emulator-10kmh-ride.patch). To apply them to the matching companion source, run `git apply /path/to/korofo/tools/emulator-10kmh-ride.patch` from its directory.
+The companion emulator can run a repeating 10 km/h ride with **Start 10 km/h ride** after GPS is ready. It turns every 30 seconds.
 
 For offline indoor route testing, run `./build.sh indoor-test`. In the Mac emulator select `build/indoor-test/korofo-indoor-test.bin` and `build/indoor-test/indoor-test-card.img` as custom images, then enable simulated GPS. The build loads a synthetic route near the default simulated position. Use Home and Flip to reverse it, and move the GPS marker to test progress. This build is for the emulator only.
 
 ## Map data
 
-Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the Open Database License. Before public distribution, provide accessible attribution on the device. Vendored H3 license and notices are in `vendor/h3/`. The QR generator in `vendor/qrcodegen/` is Project Nayuki's version 1.8.0 under the MIT license, included in its source files.
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the Open Database License. Vendored H3 license and notices are in `vendor/h3/`. The QR generator in `vendor/qrcodegen/` is Project Nayuki's version 1.8.0 under the MIT license, included in its source files.
 
 ## Fonts
 

@@ -53,7 +53,7 @@ The [heading-up navigation notes](HEADING_UP.md) record the movement filter, scr
 2. The Laravel service was designed around small H3 resolution 7 cells. Resolution sets the geographic size of a stored cell. Screen zoom and road detail are separate choices. A center cell and its immediate neighbors are useful for warming the cache ahead of a cyclist.
 3. Dense map output initially looked like an engineering drawing. The service now selects road and path highway classes, excludes areas and tagged sidewalks and crossings, simplifies geometry, and sends line segments. This keeps buildings, gardens and other unrelated shapes out of the map.
 4. The standalone KoRoFo firmware replaced the factory UI for this experience. It owns startup, status, GPS, Wi-Fi, TF storage and rendering. The first live test exposed missing FAT long-filename support and a decompression stack overflow. Long filenames are enabled and the large decompressor is allocated in external RAM.
-5. The status bar was refined after the first successful render. The charging bolt is thicker and farther right, and the GPS bars have extra spacing. The bottom-left attribution was removed from the map at the user's request. Map data credit remains in the README. Public distribution needs a review of [OSM attribution guidance](https://osmfoundation.org/wiki/Licence/Attribution_Guidelines) and an accessible attribution mechanism.
+5. The status bar was refined after the first successful render. The charging bolt is thicker and farther right, and the GPS bars have extra spacing. The bottom-left attribution was removed from the map at the user's request. Map data credit remains in the README.
 
 ## Map and service contract
 

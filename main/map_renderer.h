@@ -15,4 +15,5 @@ void renderer_distance();
 
 #include "komoot_service.h"
 void renderer_menu(const KoRoFoStatus &status);
+void renderer_route_qr(const KoRoFoStatus &status);
 void renderer_komoot(const KoRoFoStatus &status, const KomootPage &page, bool loading, bool downloading, const char *download_error);

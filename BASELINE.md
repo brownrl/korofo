@@ -1,6 +1,6 @@
 # KoRoFo working baseline
 
-Updated 25 December 2026. The [previous map baseline](BASELINE_2026-12-17.md) preserves the state before the Home menu and Komoot list. This is the minimum working experience to preserve as KoRoFo and the offline map service evolve. The emulator has demonstrated the full map flow; the physical-board checks below are an initial smoke test only.
+Updated 26 December 2026. The [previous map baseline](BASELINE_2026-12-17.md) preserves the state before the Home menu and Komoot list. This is the minimum working experience to preserve as KoRoFo and the offline map service evolve. The emulator has demonstrated the full map flow. Physical checks cover selected behavior, including the synthetic ride timing described below.
 
 The [heading-up navigation notes](HEADING_UP.md) record the movement filter, screen layout, emulator results and remaining hardware checks.
 
@@ -11,7 +11,7 @@ The [heading-up navigation notes](HEADING_UP.md) record the movement filter, scr
 - The top bar shows battery percentage, an asterisk only while USB is connected, GPS signal bars and Wi-Fi signal bars. Debug information goes to the serial console. The map has no bottom-left label.
 - The firmware mounts the TF card, reads its Wi-Fi and service settings, starts GPS and connects Wi-Fi. A missing card displays “You must supply a TF card for this device to work” and retries mounting. Missing settings show a configuration message.
 - GPS movement changes the map view. The firmware reads saved tiles from the TF card and downloads ready tiles from the service. When the network is unavailable, previously saved tiles can still be drawn. An uncached area may remain blank until a tile is available.
-- In the emulator, click the GPS position map or use the arrow keys after **GPS ready**. Each arrow step moves 10 m. The device map updates after the e-paper refresh. The user observed that the latest standalone version draws faster; no physical timing benchmark has been made.
+- In the emulator, click the GPS position map or use the arrow keys after **GPS ready**. Each arrow step moves 10 m. **Start 10 km/h ride** follows a repeating path with a turn every 30 seconds. The device map updates after the e-paper refresh.
 
 - Home opens a full-screen menu below the status bar with a centered bold KoRoFo title and a full-width divider. **Save** and **Reset** share a row, followed by a 60% divider and a full-width **Komoot** button. Home returns from the menu to the map.
 - The bottom bar shows accumulated distance in kilometres to one decimal on every screen. Its fixed-width field accommodates up to 999.9; higher totals display as 999.9 but continue to be recorded accurately. GPS recording continues in the background, including while menus are open. The TF card holds a sampled active journal in `/ACTIVITIES/ACTIVE.BIN`; an unexpected reboot restores distance and starts a new track segment, while the Power Off action clears the active journal. Invalid fixes, large jumps and long gaps break segments. Stationary noise is filtered.
@@ -22,6 +22,7 @@ The [heading-up navigation notes](HEADING_UP.md) record the movement filter, scr
 - Komoot requests run in a background task over HTTPS. The firmware reads `KOMOOT_LOGIN` and `KOMOOT_PASSWORD` from the TF card. The native C++ client follows the same login and listing requests as the existing Python kompy prototype. A failed request shows a message and a Retry button. Each route has a right-arrow button that downloads its GPX. A successful download returns to the Home menu and displays the loaded route. The selected route is displayed with directional chevrons and endpoint markers.
 
 - The loaded route is held in external RAM as its Komoot ID, name, distance, elevation gain and GPX bytes. The main menu shows the route name and closely spaced details between 60% width separators, with **Flip** and **Remove** sharing a row. Flip toggles the route’s in-memory boolean and is shown black with white text when active. A newly loaded route starts unflipped. Flip reverses chevrons and swaps the endpoint markers and remaining-distance calculation. Remove frees the device's copy and restores the original menu. It never deletes or changes anything in Komoot.
+- The loaded route also has a **QR** button beside its details. It opens a modal with a large QR code for `https://www.komoot.com/tour/<id>` and an **X** button to return to the menu. The code is generated locally using [Project Nayuki's QR Code generator](https://github.com/nayuki/QR-Code-generator) version 1.8.0, with a white border for scanning. Route access depends on its visibility in Komoot.
 - A new selection replaces the old route only after a successful download. The GPX download is limited to 2 MB. Errors leave the previous route intact and offer Retry or Back. The active route is not yet saved to the TF card and is lost on reboot.
 
 ### Current menu and activity behavior
@@ -62,10 +63,10 @@ The [heading-up navigation notes](HEADING_UP.md) record the movement filter, scr
 - Keep the service's Overpass requests serialized and respect provider backoff. The device limits map API calls to ten per minute. Ready responses use HTTP 200, pending responses 202, and deferred failures may use 503. KoRoFo retries 202 after five seconds, uses a valid 503 retry hint when supplied, and otherwise backs off for 60 seconds.
 - Tiles use `H3D2+zlib`. The header contains the resolution, H3 index, cell center coordinates and segment count. Segments carry a class and signed, delta-encoded metre coordinates. The device decodes them using the same local projection as the builder. Keep the encoder and decoder in sync.
 - Ready tile URLs point to deterministic object names. The device verifies size and SHA-256, then saves files under `/MAPS/TILES/<first-six-H3-digits>/<remaining-digits>.h3d.zlib`. It also downloads ready neighbors from the response. A temporary file protects the local cache during download.
-- The renderer uses the requested cell and its immediate neighbors when available. Navigation accumulates movement in 6 m samples. Two consecutive displacement bearings within 45 degrees establish a heading and advance the map position. Later changes are smoothed across the shortest angle, with a 3-degree dead band. The last heading is held while stationary. A GPS reacquisition or relocation over 250 m starts north-up until a heading is established.
+- The renderer uses the requested cell and its immediate neighbors when available. At 3 knots or faster, navigation uses the GPS receiver's recent RMC course and smooths changes across the shortest angle. Without a usable course, two consecutive displacement bearings from 6 m samples within 45 degrees establish a heading. Once confirmed, the displayed position follows GPS fixes with a 2 m deadband. Heading changes below 3 degrees are ignored. The last heading is held while stationary. A GPS reacquisition or relocation over 250 m starts a new track.
 - The TF mount reserves a 4 KB internal DMA buffer for FatFs sector transfers. This avoids allocating a bounce buffer during TLS activity. Tile downloads open their temporary file before starting TLS and check the file close result. A local save failure retries after 10 seconds, subject to the map request limit. Failure logs include the free DMA memory and largest available block.
 - mbedTLS allocates its dynamic memory in PSRAM. Hardware AES is disabled to avoid competing for internal DMA descriptors during TLS reads; software AES remains enabled. Certificate and hostname verification remain enabled. HTTPS failures report available memory, including the largest DMA block on tile read failures. PSRAM can contain TLS secrets, so review flash encryption and physical access risks before deploying beyond the personal prototype.
-- The map redraws after approximately 20 m of accepted movement, an 8-degree heading change, or a newly saved tile, with at least eight seconds between full map refreshes. The serial console reports the displayed heading. Status changes can update the top bar separately, while clock and distance changes update the bottom bar, at least five seconds apart. These are firmware thresholds, not guarantees of physical refresh time.
+- The map redraws after approximately 5 m of displayed movement, an 8-degree heading change, or a newly saved tile, with at least four seconds between the starts of full map refreshes. The serial console reports the displayed heading, start gap, draw time, GPS lag and movement since the last frame. Status changes can update the top bar separately, while clock and distance changes update the bottom bar, at least five seconds apart. These are firmware thresholds, which can be extended by GPS timing and display work.
 - Selecting a Komoot route prepares bold black chevrons at 50 m intervals along its GPX track on the Komoot worker. They have a white border for visibility. Direction is calculated from samples up to 10 m before and after each chevron to reduce abrupt changes at individual GPX points. The source coordinates remain unchanged. Flip rotates each chevron 180 degrees without changing the GPX or its point order. Removing the route removes the overlay. Separate GPX track segments are not connected.
 - A small O marks the route start and an X marks the route end. Flip swaps their positions along with the chevron directions. When both endpoints coincide on screen, the X appears inside the O.
 - With a route loaded, the bottom-right bar shows remaining GPX distance in kilometres. The nearest 50 m sample or segment endpoint must be within 50 m. Otherwise, or without a GPS fix or a loaded route, the value is `--.-`. Flip measures toward the original start. Equal-distance samples on loops use the previous match to resolve ties.
@@ -79,8 +80,11 @@ Run from the repository root. Install ESP-IDF and EPDiy with `./setup.sh` first.
 ```sh
 ./build.sh emulator
 ./build.sh device
+./build.sh device-ride-test
 ./test.sh
 ```
+
+The optional `device-ride-test` profile runs a 60-second synthetic ride on the physical display. It uses a synthetic map, disables GPS, network and activity services, and stops moving after the ride. Flash the normal `device` profile afterward to resume regular use.
 
 The merged images are written to `build/emulator/korofo-emulator.bin` and `build/device/korofo-device.bin`. The emulator profile uses an 8 MHz display clock and the device profile uses 17 MHz. The configuration enables a 64-byte data-cache line, 240 MHz CPU, PSRAM and FAT long filenames. Emulator timing and panel appearance are approximate.
 
@@ -139,9 +143,11 @@ The indoor-test profile now loads a synthetic route near the Mac emulator's defa
 
 The clock update now writes valid GPS or network time to the PCF8563 RTC in UTC. The firmware reads the RTC at startup and limits writes to once per six hours unless the time changes. Host tests cover the UTC register encoding. Both builds passed and the device application was flashed and verified. Startup mounted the card and received GPS sentences, but the hotspot was unavailable. RTC write and retention across battery power-off still need a physical test after a valid GPS or network sync.
 
+On 26 December, the user confirmed that the QR code opened the Komoot route. A 10 km/h synthetic ride on the physical board produced 15 map starts 4.01 seconds apart, with the displayed position moving 7.9–11.1 m per frame. The simulated turn reached 88.6° on the display. The ESP32 emulator produced 11 starts 4.00–4.01 seconds apart. Both use synthetic GPS and cannot establish real receiver accuracy or timing. Host tests and both builds passed. The normal device application was flashed and verified afterward, and startup received NMEA at 9600 baud.
+
 ## Where to look
 
-- [Startup and refresh policy](main/main.cpp)
+- [Startup](main/main.cpp) and [refresh policy](main/map_refresh.h)
 - [Board initialization, GPS, Wi-Fi and TF card](main/hardware.cpp)
 - [Tile requests, cache and retry handling](main/map_service.cpp)
 - [Map drawing and status bar](main/map_renderer.cpp)

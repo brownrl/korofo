@@ -21,7 +21,9 @@ Install Git and Python 3.9 through 3.13, then run from the repository root.
 
 Setup downloads ESP-IDF 5.5.6 and a pinned EPDiy revision, applies the H752-01 board patch, and installs the required tools. Build outputs are in `build/emulator/` and `build/device/`. Set `T5_IDF_PYTHON` to select a Python interpreter. An existing compatible toolchain can be selected with an absolute `KOROFO_TOOLCHAIN_DIR` path.
 
-The emulator build uses an 8 MHz display clock. The device build uses 17 MHz. A physical-board test confirmed TF-card mounting, an L76K GPS fix, map rendering, network time synchronization and a Komoot route list. Physical power-off and restart still need verification.
+The emulator build uses an 8 MHz display clock. The device build uses 17 MHz. A physical-board test confirmed TF-card mounting, an L76K GPS fix, map rendering, network time synchronization and a Komoot route list. See the [baseline](BASELINE.md) for later checks and remaining hardware verification.
+
+For a physical timing check, `./build.sh device-ride-test` builds a 60-second synthetic ride at 10 km/h. This profile needs a configured TF card at startup and disables GPS, network and activity services. Build and flash the normal `device` profile afterward to restore regular operation.
 
 ## TF card
 
@@ -54,7 +56,11 @@ GPS auto-detection listens at 38400 and 9600 baud for the supported MIA-M10Q and
 
 The device requests H3 resolution 7 cells from the [offline map service](https://github.com/brownrl/offlinemaps). It verifies and caches H3D2 compressed tiles on the TF card. The map can use cached tiles without an internet connection. New cells and ready neighbors are downloaded when the service is available.
 
+While moving, the map can refresh every four seconds. The position follows GPS fixes with a 2 m deadband after movement is confirmed. At 3 knots or faster, the map uses the receiver's course over ground for heading. When that course is unavailable, it estimates heading from successive positions. A redraw is requested after 5 m of displayed movement, an 8° heading change or a new tile. The serial console reports the time between redraw starts, draw time and position movement.
+
 Press Home to open the menu. Tap Komoot to load planned routes sorted by date. The `X`, `<<` and `>>` touch controls go back, to the previous page and to the next page. Home returns one screen. Tap a route’s right arrow to download its GPX and return to the menu. The menu shows the loaded route’s name, distance and elevation gain. Remove frees the device’s copy without changing Komoot. Flip toggles an in-memory flag and turns black when enabled. The loaded GPX is held in RAM, limited to 2 MB, and is lost on reboot. The map shows directional chevrons every 50 m and start/end markers. The bottom-right field shows remaining distance, or `--.-` when no route is loaded, a fix is unavailable or the nearest route sample is more than 50 m away. Flip reverses the displayed direction and remaining-distance calculation. The native C++ client follows the login, listing and GPX export requests used by kompy. Komoot may change these endpoints.
+
+Tap **QR** beside the loaded route details to display a code linking to its Komoot tour. Tap **X** to close the modal. The phone can open the link in Komoot when its link settings allow it. Access depends on the route's visibility.
 
 GPS activity recording starts automatically with a valid fix. The bottom status bar always shows total distance to one decimal kilometre on the map and menu screens. It first changes from 0.0 at roughly 50 m, with updates at most every five seconds. Save has a black X across it and is inactive at or below 1 km. Above 1 km the X disappears and Save becomes active. It exports a GPX to `/ACTIVITIES`, clears the active recording and attempts the Komoot upload. Reset clears the active recording without saving or uploading. Activity results are logged to the serial console without adding messages to the menu.
 
@@ -62,11 +68,13 @@ Activity GPX exports omit elevation entirely, including when exporting an older 
 
 To test in the companion T5 emulator, load the emulator binary and a FAT card image containing `SETTINGS.INI`, then enable simulated GPS and configure the emulator's network relay. The emulator and card-image tooling are maintained separately.
 
+The companion emulator can run a repeating 10 km/h ride with **Start 10 km/h ride** after GPS is ready. It turns every 30 seconds. The changes for this control are preserved in [the emulator patch](tools/emulator-10kmh-ride.patch). To apply them to the matching companion source, run `git apply /path/to/korofo/tools/emulator-10kmh-ride.patch` from its directory.
+
 For offline indoor route testing, run `./build.sh indoor-test`. In the Mac emulator select `build/indoor-test/korofo-indoor-test.bin` and `build/indoor-test/indoor-test-card.img` as custom images, then enable simulated GPS. The build loads a synthetic route near the default simulated position. Use Home and Flip to reverse it, and move the GPS marker to test progress. This build is for the emulator only.
 
 ## Map data
 
-Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the Open Database License. Before public distribution, provide accessible attribution on the device. Vendored H3 license and notices are in `vendor/h3/`.
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the Open Database License. Before public distribution, provide accessible attribution on the device. Vendored H3 license and notices are in `vendor/h3/`. The QR generator in `vendor/qrcodegen/` is Project Nayuki's version 1.8.0 under the MIT license, included in its source files.
 
 ## Fonts
 

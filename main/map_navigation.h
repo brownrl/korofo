@@ -3,8 +3,8 @@
 #include <cmath>
 #include "map_projection.h"
 
-// Bearings are degrees clockwise from north. Keep the last heading while
-// stationary and require two consistent displacement samples to change it.
+// Bearings are degrees clockwise from north. Prefer a moving GPS course and
+// use consistent displacement samples when course is unavailable.
 inline double map_bearing_difference(double to, double from)
 {
     return std::remainder(to - from, 360.0);
@@ -35,14 +35,16 @@ struct MapNavigation {
 
     void reset() { *this = {}; }
 
-    void update(double lat, double lng)
+    void update(double lat, double lng, bool has_course = false, double course = 0)
     {
         if (!std::isfinite(lat) || !std::isfinite(lng) ||
             std::fabs(lat) > 90 || std::fabs(lng) > 180) return;
+        has_course = has_course && std::isfinite(course) && course >= 0 && course <= 360;
         if (!initialized) {
             initialized = true;
             latitude = sample_latitude = lat;
             longitude = sample_longitude = lng;
+            if (has_course) { heading = map_normalize_bearing(course); has_heading = true; }
             return;
         }
         MapPoint delta = project_map_position(lat, lng, sample_latitude, sample_longitude);
@@ -50,8 +52,25 @@ struct MapNavigation {
         // A large relocation starts a new track, as when the device is moved while off.
         if (distance > 250.0) {
             reset();
-            update(lat, lng);
+            update(lat, lng, has_course, course);
             return;
+        }
+        if (has_course) {
+            if (!has_heading) heading = map_normalize_bearing(course);
+            else {
+                double change = map_bearing_difference(course, heading);
+                if (std::fabs(change) >= 3.0) heading = map_normalize_bearing(heading + change * 0.75);
+            }
+            has_heading = true;
+        }
+        // Once movement is confirmed, follow each fix with a small deadband.
+        // Heading samples remain independent of the displayed position.
+        if (has_heading) {
+            const MapPoint position_delta = project_map_position(lat, lng, latitude, longitude);
+            if (std::hypot(position_delta.x, position_delta.y) >= 2.0) {
+                latitude = lat;
+                longitude = lng;
+            }
         }
         // Accumulate small movements against the last sample.
         if (distance < 6.0) return;
@@ -63,10 +82,10 @@ struct MapNavigation {
             latitude = lat;
             longitude = lng;
             double confirmed = map_normalize_bearing(candidate + map_bearing_difference(bearing, candidate) * 0.5);
-            if (!has_heading) {
+            if (!has_course && !has_heading) {
                 heading = confirmed;
                 has_heading = true;
-            } else {
+            } else if (!has_course) {
                 double change = map_bearing_difference(confirmed, heading);
                 if (std::fabs(change) >= 3.0) heading = map_normalize_bearing(heading + change * 0.5);
             }

@@ -12,6 +12,7 @@
 #include "frontlight.h"
 #include "map_cell.h"
 #include "map_navigation.h"
+#include "map_refresh.h"
 #include "map_projection.h"
 #include "map_renderer.h"
 #include "map_service.h"
@@ -21,13 +22,35 @@
 #include "touch_input.h"
 #include "activity_service.h"
 
+#ifdef KOROFO_RIDE_TEST
+#include "map_ride_simulation.h"
+
+namespace {
+KoRoFoStatus simulated_status(KoRoFoStatus status, int64_t now)
+{
+    static const int64_t start = now;
+    const int64_t elapsed = now - start;
+    status.gps_fix = true;
+    status.satellites = 8;
+    status.gps_has_course = elapsed < 60000000;
+    status.gps_course_degrees = elapsed < 30000000 ? 0 : 90;
+    status.gps_fix_us = start + (elapsed / 1000000) * 1000000;
+    // Use one position per second, as a GPS receiver would.
+    const auto fix = KoRoFoRideSimulation::position(elapsed / 1000000);
+    status.latitude = fix.x;
+    status.longitude = fix.y;
+    return status;
+}
+}
+#endif
+
 #ifdef KOROFO_INDOOR_TEST
 bool indoor_test_load_route();
 void indoor_test_report_progress(const GpxRouteProgress &progress, bool flipped);
 #endif
 
 namespace {
-enum class Screen { Map, Menu, Komoot };
+enum class Screen { Map, Menu, Komoot, RouteQr };
 
 bool status_changed(const KoRoFoStatus &a, const KoRoFoStatus &b)
 {
@@ -80,6 +103,7 @@ extern "C" void app_main()
     }
     setenv("TZ", settings.timezone, 1);
     tzset();
+#ifndef KOROFO_RIDE_TEST
     if (!hardware_start_gps()) {
         puts("KoRoFo: GPS initialization failed.");
         renderer_message("GPS could not be started");
@@ -95,6 +119,9 @@ extern "C" void app_main()
     if (!touch_input_init(korofo_i2c_bus())) puts("KoRoFo touch input unavailable.");
     if (!komoot_service_start(settings)) puts("KoRoFo Komoot service could not start.");
     if (!activity_start(settings.komoot_sport, settings.komoot_activity_name)) puts("KoRoFo activity service could not start.");
+#else
+    puts("KoRoFo physical ride test: 10 km/h north for 30s, east for 30s. Services disabled.");
+#endif
 
 #ifdef KOROFO_INDOOR_TEST
     if (!indoor_test_load_route()) {
@@ -105,6 +132,9 @@ extern "C" void app_main()
 
     char cell[20] = {};
     KoRoFoStatus last = hardware_status();
+#ifdef KOROFO_RIDE_TEST
+    last = simulated_status(last, esp_timer_get_time());
+#endif
     KoRoFoStatus drawn = last;
     MapNavigation navigation;
     double drawn_heading = 0;
@@ -121,8 +151,11 @@ extern "C" void app_main()
     uint32_t request_id = 0;
     ActivityStatus activity = activity_status();
     renderer_activity(activity.distance_metres / 1000, activity.can_save);
+    int64_t navigation_fix_us = -1;
+#ifndef KOROFO_RIDE_TEST
     int64_t last_fix_us = -1;
     bool recording_fix = false;
+#endif
     long drawn_tenths = 0;
     GpxRouteProgress progress = {}, drawn_progress = {};
     bool progress_dirty = true, progress_has_fix = false;
@@ -143,11 +176,20 @@ extern "C" void app_main()
         if (!loading) snprintf(page.error, sizeof(page.error), "Komoot service unavailable.");
         screen_dirty = true;
     };
+    last_map_refresh = esp_timer_get_time();
+#ifdef KOROFO_RIDE_TEST
+    map_cell_at(last.latitude, last.longitude, cell, sizeof(cell));
+    renderer_map(last, cell, drawn_heading);
+#else
     renderer_map(last, nullptr, drawn_heading);
+#endif
 
     while (true) {
         KoRoFoStatus current = hardware_status();
         int64_t now = esp_timer_get_time();
+#ifdef KOROFO_RIDE_TEST
+        current = simulated_status(current, now);
+#else
         if (current.gps_fix && current.gps_fix_us != last_fix_us) {
             ActivityFix fix = {current.latitude, current.longitude, 0,
                 static_cast<int64_t>(time(nullptr)), current.gps_fix_us / 1000, true, false};
@@ -156,6 +198,7 @@ extern "C" void app_main()
             ActivityFix lost = {};
             if (activity_submit_fix(lost)) recording_fix = false;
         }
+#endif
         KomootUploadResult upload;
         while (komoot_take_upload(upload)) activity_upload_result(upload.success, upload.message);
         ActivityStatus updated = activity_status();
@@ -168,6 +211,7 @@ extern "C" void app_main()
             if (input.clean_screen) clean_requested = true;
             if (input.home) {
                 if (screen == Screen::Map) screen = Screen::Menu;
+                else if (screen == Screen::RouteQr) screen = Screen::Menu;
                 else if (screen == Screen::Komoot) { screen = Screen::Menu; ++request_id; downloading = false; }
                 else { screen = Screen::Map; force_map = true; }
                 screen_dirty = true;
@@ -176,6 +220,9 @@ extern "C" void app_main()
                     if (activity.can_save && activity_request_save()) screen_dirty = true;
                 } else if (KoRoFoMenu::reset.contains(input.x, input.y)) {
                     if (activity_request_reset()) screen_dirty = true;
+                } else if (loaded_route() && KoRoFoMenu::route_qr.contains(input.x, input.y)) {
+                    screen = Screen::RouteQr;
+                    screen_dirty = true;
                 } else if (KoRoFoMenu::flip.contains(input.x, input.y) && loaded_route_toggle_flip()) {
                     progress_dirty = true;
                     screen_dirty = true;
@@ -227,6 +274,11 @@ extern "C" void app_main()
                         renderer_message("Power off failed. Restarting.");
                         esp_restart();
                     }
+                }
+            } else if (input.touch && screen == Screen::RouteQr) {
+                if (KoRoFoMenu::qr_close.contains(input.x, input.y)) {
+                    screen = Screen::Menu;
+                    screen_dirty = true;
                 }
             } else if (input.touch && screen == Screen::Komoot) {
                 if (KoRoFoMenu::back.contains(input.x, input.y)) {
@@ -289,18 +341,23 @@ extern "C" void app_main()
         }
         char current_cell[20] = {};
         if (current.gps_fix && map_cell_at(current.latitude, current.longitude, current_cell, sizeof(current_cell))) {
-            navigation.update(current.latitude, current.longitude);
+            if (current.gps_fix_us != navigation_fix_us) {
+                navigation.update(current.latitude, current.longitude, current.gps_has_course, current.gps_course_degrees);
+                navigation_fix_us = current.gps_fix_us;
+            }
             if (strcmp(cell, current_cell) != 0) {
                 snprintf(cell, sizeof(cell), "%s", current_cell);
                 printf("KoRoFo entered H3 cell %s.\n", cell);
+#ifndef KOROFO_RIDE_TEST
                 map_service_request(current.latitude, current.longitude, cell);
+#endif
                 map_dirty = true;
             }
-            MapPoint movement = project_map_position(navigation.latitude, navigation.longitude, drawn.latitude, drawn.longitude);
-            if (!drawn.gps_fix || hypot(movement.x, movement.y) >= 20 ||
-                std::fabs(map_bearing_difference(navigation.heading, drawn_heading)) >= 8) map_dirty = true;
+            if (map_view_changed(navigation, drawn.gps_fix, drawn.latitude, drawn.longitude, drawn_heading))
+                map_dirty = true;
         } else {
             navigation.reset();
+            navigation_fix_us = -1;
             if (cell[0]) {
                 cell[0] = 0;
                 map_dirty = true;
@@ -317,6 +374,7 @@ extern "C" void app_main()
         if (current_revision != revision) { revision = current_revision; map_dirty = true; }
         if (screen_dirty && screen != Screen::Map) {
             if (screen == Screen::Menu) renderer_menu(current);
+            else if (screen == Screen::RouteQr) renderer_route_qr(current);
             else renderer_komoot(current, page, loading, downloading, download_error);
             screen_dirty = false;
             last_status_refresh = esp_timer_get_time();
@@ -325,17 +383,31 @@ extern "C" void app_main()
             drawn_progress = progress;
             last_minute = time(nullptr) / 60;
             last = current;
-        } else if (screen == Screen::Map && (force_map || (map_dirty && now - last_map_refresh >= 8000000))) {
+        } else if (screen == Screen::Map && map_refresh_due(force_map, map_dirty, now, last_map_refresh)) {
             KoRoFoStatus view = current;
             if (navigation.initialized) {
                 view.latitude = navigation.latitude;
                 view.longitude = navigation.longitude;
             }
+            double gps_lag = 0, view_movement = 0;
+            if (current.gps_fix && view.gps_fix) {
+                const MapPoint lag = project_map_position(current.latitude, current.longitude, view.latitude, view.longitude);
+                gps_lag = std::hypot(lag.x, lag.y);
+            }
+            if (drawn.gps_fix && view.gps_fix) {
+                const MapPoint movement = project_map_position(view.latitude, view.longitude, drawn.latitude, drawn.longitude);
+                view_movement = std::hypot(movement.x, movement.y);
+            }
             drawn_heading = navigation.heading;
+            const int64_t render_start = esp_timer_get_time();
+            const int64_t start_gap = render_start - last_map_refresh;
+            last_map_refresh = render_start;
             renderer_map(view, cell, drawn_heading);
+            const int64_t render_end = esp_timer_get_time();
+            std::printf("KoRoFo map timing: start gap %.2fs, draw %.2fs, GPS lag %.1fm, view moved %.1fm.\n",
+                        start_gap / 1000000.0, (render_end - render_start) / 1000000.0, gps_lag, view_movement);
             drawn = view;
-            last_map_refresh = last_status_refresh = esp_timer_get_time();
-            last_distance_refresh = last_map_refresh;
+            last_status_refresh = last_distance_refresh = render_end;
             drawn_tenths = lround(activity.distance_metres / 100.0);
             drawn_progress = progress;
             last_minute = time(nullptr) / 60;
@@ -359,6 +431,14 @@ extern "C" void app_main()
             last_minute = time(nullptr) / 60;
             last_distance_refresh = esp_timer_get_time();
         }
-        vTaskDelay(pdMS_TO_TICKS(500));
+        // Wake at the next map deadline when a redraw is pending. This avoids
+        // adding the display time and a whole polling interval to each frame.
+        int64_t delay_ms = 500;
+        if (screen == Screen::Map && map_dirty) {
+            const int64_t remaining = last_map_refresh + map_refresh_min_us - esp_timer_get_time();
+            if (remaining <= 0) delay_ms = 1;
+            else if (remaining < 500000) delay_ms = (remaining + 999) / 1000;
+        }
+        vTaskDelay(pdMS_TO_TICKS(delay_ms) > 0 ? pdMS_TO_TICKS(delay_ms) : 1);
     }
 }

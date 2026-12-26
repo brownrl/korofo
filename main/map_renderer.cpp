@@ -25,6 +25,10 @@
 #include "map_navigation.h"
 #include "map_projection.h"
 #include "map_service.h"
+#include "qrcodegen.h"
+#ifdef KOROFO_RIDE_TEST
+#include "map_ride_simulation.h"
+#endif
 
 namespace {
 constexpr int WIDTH = KoRoFoStatusBar::width, HEIGHT = KoRoFoStatusBar::height;
@@ -116,6 +120,28 @@ void map_road_line(float x0, float y0, float x1, float y1)
     else
         map_line(x0 + 1, y0, x1 + 1, y1);
 }
+
+#ifdef KOROFO_RIDE_TEST
+unsigned draw_simulated_roads(const KoRoFoStatus &status, const MapRotation &rotation)
+{
+    constexpr double scale = WIDTH / VIEW_WIDTH_METRES;
+    const MapPoint position = project_map_position(status.latitude, status.longitude,
+        KoRoFoRideSimulation::origin_latitude, KoRoFoRideSimulation::origin_longitude);
+    auto road = [&](double x0, double y0, double x1, double y1) {
+        MapPoint a = rotation.screen_point({x0 - position.x, y0 - position.y}, ANCHOR_X, ANCHOR_Y, scale);
+        MapPoint b = rotation.screen_point({x1 - position.x, y1 - position.y}, ANCHOR_X, ANCHOR_Y, scale);
+        map_road_line(a.x, a.y, b.x, b.y);
+    };
+    unsigned count = 0;
+    for (int i = -500; i <= 500; i += 50) {
+        road(i, -500, i, 500);
+        road(-500, i, 500, i);
+        count += 2;
+    }
+    road(-500, -250, 500, 250);
+    return count + 1;
+}
+#endif
 
 void overlay_stroke(float x0, float y0, float x1, float y1, int radius, uint8_t color)
 {
@@ -432,6 +458,9 @@ void renderer_map(const KoRoFoStatus &status, const char *cell, double heading)
     unsigned segments = 0;
     const MapRotation rotation(heading);
     if (status.gps_fix && cell && *cell) {
+#ifdef KOROFO_RIDE_TEST
+        segments = draw_simulated_roads(status, rotation);
+#else
         H3Index cells[7] = {};
         H3Index origin = strtoull(cell, nullptr, 16);
         if (gridDisk(origin, 1, cells) == E_SUCCESS) {
@@ -445,6 +474,7 @@ void renderer_map(const KoRoFoStatus &status, const char *cell, double heading)
                 if (hypot(distance.x, distance.y) <= 2500) segments += draw_tile(index, status, rotation);
             }
         }
+#endif
         draw_route_chevrons(status, rotation, heading);
         // The GPS position is at the triangle's centroid. The map rotates
         // beneath it, so its tip always points in the direction of travel.
@@ -630,9 +660,9 @@ void page_start(const KoRoFoStatus &status, const char *title)
 }
 }
 
-void renderer_menu(const KoRoFoStatus &status)
+namespace {
+void draw_menu(const KoRoFoStatus &status)
 {
-    if (!pixels) return;
     page_start(status, "KoRoFo");
     button(KoRoFoMenu::save, "Save");
     if (!activity_can_save) {
@@ -647,13 +677,68 @@ void renderer_menu(const KoRoFoStatus &status)
     button(KoRoFoMenu::komoot, "Komoot");
     if (const LoadedRoute *loaded = loaded_route()) {
         rect(108, KoRoFoMenu::route_top_y, 324, 2, BLACK);
-        bool wrapped = route_name(loaded->route.name, 24, 480, 492);
+        bool wrapped = route_name(loaded->route.name, 24, 480, 374);
         route_details(loaded->route, 24, wrapped ? 538 : 506);
+        button(KoRoFoMenu::route_qr, "QR");
         rect(108, KoRoFoMenu::route_bottom_y, 324, 2, BLACK);
         button(KoRoFoMenu::flip, "Flip", true, loaded->flipped);
         button(KoRoFoMenu::remove, "Remove");
     }
     button(KoRoFoMenu::power_off, "Power Off");
+}
+
+bool draw_route_code(const char *id)
+{
+    constexpr int max_version = 4;
+    uint8_t temporary[qrcodegen_BUFFER_LEN_FOR_VERSION(max_version)];
+    uint8_t code[qrcodegen_BUFFER_LEN_FOR_VERSION(max_version)];
+    char url[96];
+    int length = snprintf(url, sizeof(url), "https://www.komoot.com/tour/%s", id);
+    if (length < 0 || length >= static_cast<int>(sizeof(url)) ||
+        !qrcodegen_encodeText(url, temporary, code, qrcodegen_Ecc_MEDIUM, 1, max_version,
+                              qrcodegen_Mask_AUTO, true)) return false;
+
+    // Include a four-module white border so phone cameras can locate the code.
+    int size = qrcodegen_getSize(code);
+    int scale = 444 / (size + 8);
+    int side = (size + 8) * scale;
+    int left = (WIDTH - side) / 2 + 4 * scale;
+    int top = 246 + (444 - side) / 2 + 4 * scale;
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size;) {
+            if (!qrcodegen_getModule(code, x, y)) { ++x; continue; }
+            int start = x++;
+            while (x < size && qrcodegen_getModule(code, x, y)) ++x;
+            rect(left + start * scale, top + y * scale, (x - start) * scale, scale, BLACK);
+        }
+    }
+    return true;
+}
+}
+
+void renderer_menu(const KoRoFoStatus &status)
+{
+    if (!pixels) return;
+    draw_menu(status);
+    refresh();
+}
+
+void renderer_route_qr(const KoRoFoStatus &status)
+{
+    if (!pixels) return;
+    const LoadedRoute *loaded = loaded_route();
+    draw_menu(status);
+    if (loaded) {
+        const auto modal = KoRoFoMenu::qr_modal;
+        rect(modal.x, modal.y, modal.w, modal.h, BLACK);
+        rect(modal.x + 2, modal.y + 2, modal.w - 4, modal.h - 4, WHITE);
+        font_label(FiraBold_20, "Komoot route", WIDTH / 2, 209, true);
+        button(KoRoFoMenu::qr_close, "X");
+        if (draw_route_code(loaded->route.id))
+            font_label(FiraSans_20, "Scan to open in Komoot", WIDTH / 2, 742, true);
+        else
+            font_label(FiraSans_20, "Could not create QR code", WIDTH / 2, 470, true);
+    }
     refresh();
 }
 

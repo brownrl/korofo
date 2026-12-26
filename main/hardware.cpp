@@ -1,6 +1,7 @@
 #include "hardware.h"
 #include "komoot_profile.h"
 #include "gps_probe.h"
+#include "gps_course.h"
 #include "clock_sync.h"
 
 #include <cerrno>
@@ -33,8 +34,9 @@ namespace {
 i2c_master_bus_handle_t bus = nullptr;
 i2c_master_dev_handle_t expander = nullptr, gauge = nullptr, charger = nullptr, rtc = nullptr;
 portMUX_TYPE status_lock = portMUX_INITIALIZER_UNLOCKED;
-KoRoFoStatus status = {false, 0, 0, 0, -1, false, false, false, -127, 0, 0, false};
+KoRoFoStatus status = {false, 0, 0, 0, -1, false, false, false, -127, 0, 0, false, false, 0};
 int64_t last_gps_us = 0;
+int64_t last_course_us = 0;
 bool wifi_started = false;
 volatile bool wifi_has_ip = false;
 bool network_time_started = false;
@@ -157,13 +159,21 @@ bool parse_nmea(char *line)
             status.gps_elevation = elevation; status.gps_has_elevation = has_elevation;
         }
         portEXIT_CRITICAL(&status_lock);
-    } else if (strcmp(type, "RMC") == 0 && count > 9 && fields[2][0] == 'A' &&
-               strlen(fields[1]) >= 6 && strlen(fields[9]) == 6 &&
-               strspn(fields[1], "0123456789") >= 6 && strspn(fields[9], "0123456789") == 6) {
-        const char *t = fields[1], *d = fields[9];
-        set_utc(2000 + (d[4]-'0')*10 + d[5]-'0', (d[2]-'0')*10 + d[3]-'0',
-                (d[0]-'0')*10 + d[1]-'0', (t[0]-'0')*10 + t[1]-'0',
-                (t[2]-'0')*10 + t[3]-'0', (t[4]-'0')*10 + t[5]-'0', "GPS");
+    } else if (strcmp(type, "RMC") == 0 && count > 9) {
+        double course = 0;
+        bool has_course = gps_course_from_rmc(fields[2][0] == 'A', fields[7], fields[8], course);
+        portENTER_CRITICAL(&status_lock);
+        status.gps_has_course = has_course;
+        status.gps_course_degrees = course;
+        last_course_us = has_course ? esp_timer_get_time() : 0;
+        portEXIT_CRITICAL(&status_lock);
+        if (fields[2][0] == 'A' && strlen(fields[1]) >= 6 && strlen(fields[9]) == 6 &&
+            strspn(fields[1], "0123456789") >= 6 && strspn(fields[9], "0123456789") == 6) {
+            const char *t = fields[1], *d = fields[9];
+            set_utc(2000 + (d[4]-'0')*10 + d[5]-'0', (d[2]-'0')*10 + d[3]-'0',
+                    (d[0]-'0')*10 + d[1]-'0', (t[0]-'0')*10 + t[1]-'0',
+                    (t[2]-'0')*10 + t[3]-'0', (t[4]-'0')*10 + t[5]-'0', "GPS");
+        }
     }
     return true;
 }
@@ -409,8 +419,11 @@ KoRoFoStatus hardware_status()
     portENTER_CRITICAL(&status_lock);
     result = status;
     const int64_t last_fix = last_gps_us;
+    const int64_t course_fix = last_course_us;
     portEXIT_CRITICAL(&status_lock);
-    if (!last_fix || esp_timer_get_time() - last_fix > 10000000) result.gps_fix = false;
+    const int64_t now = esp_timer_get_time();
+    if (!last_fix || now - last_fix > 10000000) result.gps_fix = false;
+    result.gps_has_course = result.gps_fix && course_fix && now - course_fix <= 3000000;
     result.gps_fix_us = last_fix;
     uint8_t bytes[2], value;
     if (read_reg(gauge, 0x2c, bytes, 2)) {

@@ -7,9 +7,9 @@ Recorded 15 December 2026. This is the working KoRoFo navigation approach and th
 - GPX Track derives a bearing from successive positions after a minimum movement distance. Its browser map uses the bearing to turn the direction of travel toward the top.
 - KoRoFo applies the same principle directly to the decoded road coordinates. The [navigation filter](main/map_navigation.h) calculates bearings from local east/north displacements. The [renderer](main/map_renderer.cpp) rotates the road geometry around the GPS marker.
 - The marker is a filled, elongated black triangle, horizontally centered and one-third of the map area height above the bottom, below the status bar. Its tip points up while the map rotates beneath it. This leaves more space for roads ahead. The map remains 300 m wide.
-- North is the initial orientation. Two consecutive displacement samples of at least 6 m, with bearings within 45°, confirm movement. The filter advances the displayed position only after confirmation and holds the last heading while stationary.
-- Subsequent heading changes are blended halfway along the shortest angular difference. Changes under 3° are ignored. A relocation over 250 m resets the track to north-up until movement establishes a new heading.
-- The [refresh policy](main/main.cpp) redraws after approximately 20 m of accepted movement, an 8° heading change, or a newly saved tile. Full map refreshes are at least eight seconds apart. The serial console reports the heading actually drawn.
+- North is the initial orientation when no moving course is available. The GPS receiver's RMC course is used at 3 knots or faster. Otherwise, two consecutive displacement samples of at least 6 m, with bearings within 45°, confirm movement. After confirmation, the displayed position follows GPS fixes with a 2 m deadband. The filter holds the last heading while stationary.
+- GPS course changes are blended by 75% along the shortest angular difference. The displacement fallback blends by 50%. Changes under 3° are ignored. A relocation over 250 m resets the track.
+- The [refresh policy](main/map_refresh.h) redraws after approximately 5 m of displayed movement, an 8° heading change, or a newly saved tile. Full map refresh starts are at least four seconds apart. The serial console reports the heading and timing.
 
 ## Emulator verification
 
@@ -26,4 +26,4 @@ To reproduce, boot **KoRoFo · standalone map firmware** in the [emulator](http:
 
 The filter derives course from positions. It does not currently use GPS speed, reported accuracy or RMC course. Large or sustained GPS errors can still look like movement, and the 250 m relocation rule can reset the heading after an outlier. The thresholds are initial choices for bicycle use.
 
-The physical T5 has not been tested. Check stationary drift, slow starts, sharp turns, real GPS reception, refresh time and power use on hardware before treating these thresholds as final.
+The 26 December physical ride simulation measured 4.01 seconds between map starts at 10 km/h. The normal firmware was restored afterward. Check stationary drift, slow starts, sharp turns, real GPS reception and power use on an outdoor ride.

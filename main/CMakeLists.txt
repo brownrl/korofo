@@ -1,8 +1,8 @@
 set(H3_DIR "${CMAKE_CURRENT_LIST_DIR}/../vendor/h3")
 file(GLOB H3_SOURCES "${H3_DIR}/*.c")
 idf_component_register(
-    SRCS "frontlight.cpp" "main.cpp" "hardware.cpp" "touch_input.cpp" "komoot_service.cpp" "loaded_route.cpp" "gpx_overlay.cpp" "map_service.cpp" "map_renderer.cpp" "activity_store.cpp" "activity_service.cpp" ${H3_SOURCES}
-    INCLUDE_DIRS "." "${CMAKE_CURRENT_LIST_DIR}/../vendor"
+    SRCS "frontlight.cpp" "main.cpp" "hardware.cpp" "touch_input.cpp" "komoot_service.cpp" "loaded_route.cpp" "gpx_overlay.cpp" "map_service.cpp" "map_renderer.cpp" "activity_store.cpp" "activity_service.cpp" "../vendor/qrcodegen/qrcodegen.c" ${H3_SOURCES}
+    INCLUDE_DIRS "." "${CMAKE_CURRENT_LIST_DIR}/../vendor" "${CMAKE_CURRENT_LIST_DIR}/../vendor/qrcodegen"
     PRIV_INCLUDE_DIRS "${H3_DIR}" "${T5_EPDIY_DIR}/examples/demo/main"
 
     PRIV_REQUIRES epdiy-upstream fatfs esp_driver_ledc esp_driver_gpio esp_driver_spi esp_driver_sdspi
@@ -19,4 +19,10 @@ if(KOROFO_INDOOR_TEST)
     endif()
     target_sources(${COMPONENT_LIB} PRIVATE "indoor_test.cpp")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE KOROFO_INDOOR_TEST=1)
+endif()
+if(KOROFO_RIDE_TEST)
+    if(KOROFO_EMULATOR OR KOROFO_INDOOR_TEST)
+        message(FATAL_ERROR "The physical ride test must use the device profile")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE KOROFO_RIDE_TEST=1)
 endif()

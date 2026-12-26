@@ -29,6 +29,8 @@ struct KoRoFoStatus {
     int64_t gps_fix_us;
     float gps_elevation;
     bool gps_has_elevation;
+    bool gps_has_course;
+    double gps_course_degrees;
 };
 
 bool hardware_init_bus();

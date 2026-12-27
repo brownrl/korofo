@@ -163,6 +163,10 @@ Both builds and all host tests passed, including the route timing tests. The dev
 
 The position marker and map anchor moved to one-quarter of the usable map height above the bottom. The black triangle grew from 20 × 27 to 26 × 33 pixels and has a white border. Both builds and all host tests passed, including rotation and anchor checks. The device application was flashed and its hash verified. Startup mounted the TF card and received GPS data at 9600 baud. The hotspot was unavailable during startup. The new marker's outdoor legibility and view ahead still need a ride check.
 
+Battery percentage is polled at startup and once per minute. USB status is polled every two seconds and checked live before shutdown. The unused charging-status read was removed. Komoot checks Wi-Fi directly without reading the power registers. Physical power savings remain unmeasured.
+
+Both builds and all host tests passed, including power polling intervals. The device application was flashed and its hash verified. Startup mounted the TF card and received GPS data at 9600 baud. The hotspot was unavailable during startup. USB indication and battery savings still need physical verification.
+
 ## Where to look
 
 - [Startup](main/main.cpp) and [refresh policy](main/map_refresh.h)

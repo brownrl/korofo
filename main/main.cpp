@@ -259,7 +259,13 @@ extern "C" void app_main()
                     request_page(0);
                 } else if (KoRoFoMenu::power_off.contains(input.x, input.y)) {
                     if (KoRoFoMenu::power_off_locked(activity_status().busy, komoot_upload_pending())) continue;
-                    if (current.usb_connected) {
+                    // The status bar is cached. Check VBUS live before starting shutdown.
+                    auto usb = hardware_usb_power_state();
+                    if (usb == UsbPowerState::Unknown) {
+                        renderer_message("Could not check USB power.");
+                        vTaskDelay(pdMS_TO_TICKS(2000));
+                        screen_dirty = true;
+                    } else if (usb == UsbPowerState::Connected) {
                         renderer_message("Disconnect USB, then select Power Off");
                         vTaskDelay(pdMS_TO_TICKS(2000));
                         screen_dirty = true;

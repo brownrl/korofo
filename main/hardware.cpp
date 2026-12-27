@@ -4,6 +4,7 @@
 #include "gps_course.h"
 #include "clock_sync.h"
 #include "wifi_policy.h"
+#include "power_poll.h"
 
 #include <cerrno>
 #include <atomic>
@@ -35,7 +36,7 @@ namespace {
 i2c_master_bus_handle_t bus = nullptr;
 i2c_master_dev_handle_t expander = nullptr, gauge = nullptr, charger = nullptr, rtc = nullptr;
 portMUX_TYPE status_lock = portMUX_INITIALIZER_UNLOCKED;
-KoRoFoStatus status = {false, 0, 0, 0, -1, false, false, false, 0, 0, false, false, 0};
+KoRoFoStatus status = {false, 0, 0, 0, -1, false, false, 0, 0, false, false, 0};
 int64_t last_gps_us = 0;
 int64_t last_course_us = 0;
 std::atomic<bool> wifi_has_ip{false};
@@ -414,6 +415,15 @@ bool hardware_power_off()
     return write_reg(charger, 0x09, control | 0x20);
 }
 
+bool hardware_wifi_connected() { return wifi_has_ip.load(); }
+
+UsbPowerState hardware_usb_power_state()
+{
+    uint8_t value;
+    if (!read_reg(charger, 0x11, &value, 1)) return UsbPowerState::Unknown;
+    return value & 0x80 ? UsbPowerState::Connected : UsbPowerState::Disconnected;
+}
+
 void hardware_start_wifi(const KoRoFoSettings &settings)
 {
     if (!settings.ssid[0]) return;
@@ -450,13 +460,26 @@ KoRoFoStatus hardware_status()
     if (!last_fix || now - last_fix > 10000000) result.gps_fix = false;
     result.gps_has_course = result.gps_fix && course_fix && now - course_fix <= 3000000;
     result.gps_fix_us = last_fix;
-    uint8_t bytes[2], value;
-    if (read_reg(gauge, 0x2c, bytes, 2)) {
-        int percent = bytes[0] | (bytes[1] << 8);
-        result.battery_percent = percent <= 100 ? percent : -1;
+    // Status is read on the UI task. Cache slow-changing power readings between polls.
+    static int64_t last_battery_us = -1, last_usb_us = -1;
+    static int battery_percent = -1;
+    static bool usb_connected = false;
+    if (KoRoFoPower::poll_due(now, last_battery_us, KoRoFoPower::battery_interval_us)) {
+        last_battery_us = now;
+        battery_percent = -1;
+        uint8_t bytes[2];
+        if (read_reg(gauge, 0x2c, bytes, 2)) {
+            int percent = bytes[0] | (bytes[1] << 8);
+            battery_percent = percent <= 100 ? percent : -1;
+        }
     }
-    if (read_reg(charger, 0x0b, &value, 1)) result.charging = ((value >> 3) & 3) == 1 || ((value >> 3) & 3) == 2;
-    if (read_reg(charger, 0x11, &value, 1)) result.usb_connected = (value & 0x80) != 0;
-    result.wifi_connected = wifi_has_ip.load();
+    if (KoRoFoPower::poll_due(now, last_usb_us, KoRoFoPower::usb_interval_us)) {
+        last_usb_us = now;
+        auto usb = hardware_usb_power_state();
+        if (usb != UsbPowerState::Unknown) usb_connected = usb == UsbPowerState::Connected;
+    }
+    result.battery_percent = battery_percent;
+    result.usb_connected = usb_connected;
+    result.wifi_connected = hardware_wifi_connected();
     return result;
 }

@@ -22,7 +22,6 @@ struct KoRoFoStatus {
     double longitude;
     int satellites;
     int battery_percent;
-    bool charging;
     bool usb_connected;
     bool wifi_connected;
     int64_t gps_fix_us;
@@ -40,5 +39,8 @@ bool hardware_read_settings(KoRoFoSettings &settings);
 bool hardware_start_gps();
 void hardware_start_wifi(const KoRoFoSettings &settings);
 KoRoFoStatus hardware_status();
+bool hardware_wifi_connected();
+enum class UsbPowerState { Disconnected, Connected, Unknown };
+UsbPowerState hardware_usb_power_state();
 void hardware_set_clock_from_rtc();
 bool hardware_power_off();

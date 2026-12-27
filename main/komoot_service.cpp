@@ -173,7 +173,7 @@ void fetch(KomootPage &page)
         snprintf(page.error, sizeof(page.error), "Set KOMOOT_LOGIN and KOMOOT_PASSWORD on the TF card.");
         return;
     }
-    if (!hardware_status().wifi_connected) {
+    if (!hardware_wifi_connected()) {
         snprintf(page.error, sizeof(page.error), "Wi-Fi is not connected.");
         return;
     }
@@ -245,7 +245,7 @@ void fetch_gpx(KomootDownload &download)
     if (!login[0] || !password[0]) {
         snprintf(download.error, sizeof(download.error), "Set Komoot credentials on the TF card."); return;
     }
-    if (!hardware_status().wifi_connected) {
+    if (!hardware_wifi_connected()) {
         snprintf(download.error, sizeof(download.error), "Wi-Fi is not connected."); return;
     }
     if (time(nullptr) < 1735689600) {
@@ -320,7 +320,7 @@ KomootUploadResult upload_activity(const char *path, double distance_metres)
         return result;
     };
     if (!login[0] || !password[0]) return fail("Saved on TF card. Set Komoot credentials.");
-    if (!hardware_status().wifi_connected) return fail("Saved on TF card. Wi-Fi is offline.");
+    if (!hardware_wifi_connected()) return fail("Saved on TF card. Wi-Fi is offline.");
     if (time(nullptr) < 1735689600) return fail("Saved on TF card. Device clock not ready.");
     KomootPage auth = {};
     if (!authenticate(auth)) return fail("Saved on TF card. Komoot login failed.");

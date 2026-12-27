@@ -1,5 +1,7 @@
 # KoRoFo
 
+Battery percentage is read at startup and once per minute. USB connection status is checked every two seconds and again when Power Off is selected.
+
 Remaining route distance and on-route status are checked at most once every 10 seconds when new GPS fixes arrive. Loading, flipping or removing a route and changes in GPS fix availability update the result immediately. The next screen refresh displays it. Ride recording and map movement continue independently.
 
 KoRoFo is standalone ESP-IDF firmware for the LilyGO T5 E-Paper S3 Pro H752-01. It boots directly into a 300 m wide, heading-up map. The Home menu provides Save, Reset and a Komoot list of five planned routes per page. An active GPX route is held in memory.

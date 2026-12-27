@@ -157,6 +157,10 @@ The clock update now writes valid GPS or network time to the PCF8563 RTC in UTC.
 
 On 26 December, the user confirmed that the QR code opened the Komoot route. A 10 km/h synthetic ride on the physical board produced 15 map starts 4.01 seconds apart, with the displayed position moving 7.9–11.1 m per frame. The simulated turn reached 88.6° on the display. The ESP32 emulator produced 11 starts 4.00–4.01 seconds apart. Both use synthetic GPS and cannot establish real receiver accuracy or timing. Host tests and both builds passed. The normal device application was flashed and verified afterward, and startup received NMEA at 9600 baud.
 
+The bottom-right remaining-distance and on-route calculation now runs at most once every 10 seconds with new GPS fixes. Route changes and GPS fix transitions are handled immediately. The screen follows its existing refresh schedule. Total distance recording and map movement are unchanged. This reduces repeated full-route searches; physical battery savings remain unmeasured.
+
+Both builds and all host tests passed, including the route timing tests. The device application was flashed and its hash verified. Startup mounted the TF card and received GPS data at 9600 baud. The hotspot was unavailable during startup. The 10-second route checks still need an outdoor or simulated route test on the device.
+
 ## Where to look
 
 - [Startup](main/main.cpp) and [refresh policy](main/map_refresh.h)

@@ -19,6 +19,7 @@
 #include "https_slot.h"
 #include "komoot_service.h"
 #include "loaded_route.h"
+#include "route_progress_policy.h"
 #include "menu_layout.h"
 #include "touch_input.h"
 #include "activity_service.h"
@@ -164,6 +165,7 @@ extern "C" void app_main()
     GpxRouteProgress progress = {}, drawn_progress = {};
     bool progress_dirty = true, progress_has_fix = false;
     int64_t progress_fix_us = -1;
+    int64_t last_progress_check_us = -1;
     double previous_route_distance = -1;
     int64_t last_distance_refresh = esp_timer_get_time();
     auto request_download = [&]() {
@@ -346,15 +348,17 @@ extern "C" void app_main()
             }
             komoot_release_download(download);
         }
-        if (progress_dirty || current.gps_fix != progress_has_fix ||
-            (current.gps_fix && current.gps_fix_us != progress_fix_us)) {
-            const LoadedRoute *route = loaded_route();
+        const LoadedRoute *route = loaded_route();
+        if ((route || progress_dirty) && KoRoFoRouteProgress::check_due(
+                now, last_progress_check_us, progress_dirty, current.gps_fix, progress_has_fix,
+                current.gps_fix_us != progress_fix_us)) {
             progress = route ? gpx_route_progress(route->overlay, current.latitude, current.longitude,
                                                    route->flipped, current.gps_fix, previous_route_distance) : GpxRouteProgress{};
             if (route && progress.on_route)
                 previous_route_distance = route->flipped ? progress.remaining : progress.total - progress.remaining;
             progress_has_fix = current.gps_fix;
             progress_fix_us = current.gps_fix_us;
+            last_progress_check_us = now;
             progress_dirty = false;
             renderer_route_progress(progress);
 #ifdef KOROFO_INDOOR_TEST

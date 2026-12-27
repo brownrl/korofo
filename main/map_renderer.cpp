@@ -22,6 +22,7 @@
 #include "h3/h3api.h"
 #include "miniz.h"
 #include "map_cell.h"
+#include "map_layout.h"
 #include "map_navigation.h"
 #include "map_projection.h"
 #include "map_service.h"
@@ -36,8 +37,8 @@ constexpr int BAR = KoRoFoStatusBar::top_height;
 constexpr int BOTTOM_BAR = KoRoFoStatusBar::bottom_height;
 constexpr int MAP_BOTTOM = KoRoFoStatusBar::bottom_y;
 constexpr float VIEW_WIDTH_METRES = 300.0f;
-constexpr double ANCHOR_X = WIDTH / 2.0;
-constexpr double ANCHOR_Y = BAR + (MAP_BOTTOM - BAR) * 2.0 / 3.0;
+constexpr double ANCHOR_X = KoRoFoMapLayout::anchor_x;
+constexpr double ANCHOR_Y = KoRoFoMapLayout::anchor_y;
 constexpr uint8_t BLACK = 0x00, WHITE = 0xf0;
 EpdiyHighlevelState display;
 uint8_t *pixels = nullptr;
@@ -485,7 +486,12 @@ void renderer_map(const KoRoFoStatus &status, const char *cell, double heading)
         // The GPS position is at the triangle's centroid. The map rotates
         // beneath it, so its tip always points in the direction of travel.
         const int x = lround(ANCHOR_X), y = lround(ANCHOR_Y);
-        epd_fill_triangle(x, y-18, x-10, y+9, x+10, y+9, BLACK, pixels);
+        using namespace KoRoFoMapLayout;
+        // A white border separates the position marker from roads and route chevrons.
+        epd_fill_triangle(x, y-halo_tip, x-halo_half_width, y+halo_base,
+                          x+halo_half_width, y+halo_base, WHITE, pixels);
+        epd_fill_triangle(x, y-position_tip, x-position_half_width, y+position_base,
+                          x+position_half_width, y+position_base, BLACK, pixels);
     }
     status_bar(status);
     distance_bar();

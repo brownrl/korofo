@@ -7,7 +7,7 @@ The [heading-up navigation notes](HEADING_UP.md) record the movement filter, scr
 ## What works today
 
 - Standalone ESP-IDF firmware boots straight into the map on the LilyGO T5 E-Paper S3 Pro H752-01. There is no factory menu to enter. The factory-based prototypes remain available separately.
-- The white view is 300 m wide. Roads and paths are drawn two pixels thick for visibility. A filled, elongated black triangle marks the GPS position one-third of the map height above the bottom. Its tip points up as the map turns to keep the direction of travel up. There are no building or garden outlines, points of interest, street names, or debug text on the map.
+- The white view is 300 m wide. Roads and paths are drawn two pixels thick for visibility. A larger filled black triangle with a white border marks the GPS position one-quarter of the map height above the bottom. Its tip points up as the map turns to keep the direction of travel up. There are no building or garden outlines, points of interest, street names, or debug text on the map.
 - The top bar shows battery percentage, an asterisk only while USB is connected, GPS signal bars and a Wi-Fi connection indicator. A filled circle means the hotspot has assigned an IP address. An outlined circle means disconnected. Debug information goes to the serial console. The map has no bottom-left label.
 - The firmware mounts the TF card, reads its Wi-Fi and service settings, starts GPS and connects Wi-Fi. A missing card displays “You must supply a TF card for this device to work” and retries mounting. Missing settings show a configuration message.
 - GPS movement changes the map view. The firmware reads saved tiles from the TF card and downloads ready tiles from the service. When the network is unavailable, previously saved tiles can still be drawn. An uncached area may remain blank until a tile is available.
@@ -97,7 +97,7 @@ Use this checklist when changing the firmware, tile format, service or emulator.
 1. Build both profiles. Run `./test.sh` for projection, navigation, H3 coordinates, request limits and menu layout. The companion emulator has its own JavaScript tests.
 2. Boot with a card and network relay. Confirm the map appears without opening a factory menu. Check the status bar and ensure no diagnostic text or bottom-left label appears over the map.
 3. Wait for GPS and the requested cell to load. Confirm the serial console reports the cell, saved tile and rendered road segments. Verify neighboring tiles are saved when ready.
-4. Move the simulated GPS in a straight line using repeated arrow steps, then turn. Confirm the serial heading changes, the road view rotates, and the marker stays in the lower third. Hold still and check that the heading stays fixed. Cross a cell boundary and confirm the new cell is requested and saved tiles are reused when returning.
+4. Move the simulated GPS in a straight line using repeated arrow steps, then turn. Confirm the serial heading changes, the road view rotates, and the marker stays one-quarter of the map height above the bottom. Hold still and check that the heading stays fixed. Cross a cell boundary and confirm the new cell is requested and saved tiles are reused when returning.
 5. Test a cold cell and check pending retries and the request limit. Check that the existing map stays usable while a new tile downloads. With a saved tile, disconnect the network and confirm it can still be drawn.
 6. Boot without a card and confirm the exact missing-card message. With USB power toggled, verify the charging indicator and status bar. Check the console for crashes, stack overflows and display errors.
 7. Press Home from the map. Verify Save has a black X and is inactive at or below 1 km, Reset clears the active distance, and open Komoot. With a configured card and network relay, verify five routes, their distances and gains, Next and Previous, and return to the menu and map. Check the missing-credentials or network-error message and Retry.
@@ -160,6 +160,8 @@ On 26 December, the user confirmed that the QR code opened the Komoot route. A 1
 The bottom-right remaining-distance and on-route calculation now runs at most once every 10 seconds with new GPS fixes. Route changes and GPS fix transitions are handled immediately. The screen follows its existing refresh schedule. Total distance recording and map movement are unchanged. This reduces repeated full-route searches; physical battery savings remain unmeasured.
 
 Both builds and all host tests passed, including the route timing tests. The device application was flashed and its hash verified. Startup mounted the TF card and received GPS data at 9600 baud. The hotspot was unavailable during startup. The 10-second route checks still need an outdoor or simulated route test on the device.
+
+The position marker and map anchor moved to one-quarter of the usable map height above the bottom. The black triangle grew from 20 × 27 to 26 × 33 pixels and has a white border. Both builds and all host tests passed, including rotation and anchor checks. The device application was flashed and its hash verified. Startup mounted the TF card and received GPS data at 9600 baud. The hotspot was unavailable during startup. The new marker's outdoor legibility and view ahead still need a ride check.
 
 ## Where to look
 

@@ -3,6 +3,7 @@
 #include "gps_probe.h"
 #include "gps_course.h"
 #include "clock_sync.h"
+#include "wifi_policy.h"
 
 #include <cerrno>
 #include <atomic>
@@ -34,11 +35,11 @@ namespace {
 i2c_master_bus_handle_t bus = nullptr;
 i2c_master_dev_handle_t expander = nullptr, gauge = nullptr, charger = nullptr, rtc = nullptr;
 portMUX_TYPE status_lock = portMUX_INITIALIZER_UNLOCKED;
-KoRoFoStatus status = {false, 0, 0, 0, -1, false, false, false, -127, 0, 0, false, false, 0};
+KoRoFoStatus status = {false, 0, 0, 0, -1, false, false, false, 0, 0, false, false, 0};
 int64_t last_gps_us = 0;
 int64_t last_course_us = 0;
-bool wifi_started = false;
-volatile bool wifi_has_ip = false;
+std::atomic<bool> wifi_has_ip{false};
+TaskHandle_t wifi_worker = nullptr;
 bool network_time_started = false;
 std::atomic_flag rtc_write_busy = ATOMIC_FLAG_INIT;
 int64_t last_rtc_sync = 0;
@@ -210,6 +211,7 @@ void wifi_event(void *, esp_event_base_t base, int32_t id, void *event_data)
 {
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         wifi_has_ip = true;
+        if (wifi_worker) xTaskNotifyGive(wifi_worker);
         puts("KoRoFo Wi-Fi connected.");
         if (!network_time_started) {
             esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
@@ -223,6 +225,7 @@ void wifi_event(void *, esp_event_base_t base, int32_t id, void *event_data)
         }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_has_ip = false;
+        if (wifi_worker) xTaskNotifyGive(wifi_worker);
         const auto *event = static_cast<const wifi_event_sta_disconnected_t *>(event_data);
         printf("KoRoFo Wi-Fi disconnected (reason %u).\n", event ? event->reason : 0);
     }
@@ -230,9 +233,29 @@ void wifi_event(void *, esp_event_base_t base, int32_t id, void *event_data)
 
 void wifi_reconnect_task(void *)
 {
+    unsigned retry_ms = KoRoFoWifi::initial_retry_ms;
     while (true) {
-        if (!wifi_has_ip) esp_wifi_connect();
-        vTaskDelay(pdMS_TO_TICKS(15000));
+        if (wifi_has_ip.load()) {
+            retry_ms = KoRoFoWifi::initial_retry_ms;
+            // Sleep until the driver reports a connection change.
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            continue;
+        }
+        esp_err_t error = esp_wifi_connect();
+        if (error == ESP_OK) {
+            // Wait for an IP or a failure event before scheduling another attempt.
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(30000));
+            if (wifi_has_ip.load()) continue;
+        }
+        // Notifications from a failed attempt must not bypass the backoff.
+        const TickType_t start = xTaskGetTickCount();
+        const TickType_t wait = pdMS_TO_TICKS(retry_ms);
+        while (!wifi_has_ip.load()) {
+            TickType_t elapsed = xTaskGetTickCount() - start;
+            if (elapsed >= wait) break;
+            ulTaskNotifyTake(pdTRUE, wait - elapsed);
+        }
+        retry_ms = KoRoFoWifi::next_retry_ms(retry_ms);
     }
 }
 
@@ -409,8 +432,10 @@ void hardware_start_wifi(const KoRoFoSettings &settings)
     if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || esp_wifi_set_config(WIFI_IF_STA, &config) != ESP_OK ||
         esp_wifi_start() != ESP_OK) { puts("KoRoFo Wi-Fi start failed."); return; }
     memset(&config, 0, sizeof(config));
-    wifi_started = true;
-    xTaskCreate(wifi_reconnect_task, "korofo_wifi", 3072, nullptr, 3, nullptr);
+    // ESP-IDF defaults to modem power saving. Keep it enabled explicitly.
+    if (esp_wifi_set_ps(WIFI_PS_MIN_MODEM) != ESP_OK) puts("KoRoFo could not set Wi-Fi power saving.");
+    if (xTaskCreate(wifi_reconnect_task, "korofo_wifi", 3072, nullptr, 3, &wifi_worker) != pdPASS)
+        puts("KoRoFo could not start Wi-Fi connection task.");
 }
 
 KoRoFoStatus hardware_status()
@@ -432,8 +457,6 @@ KoRoFoStatus hardware_status()
     }
     if (read_reg(charger, 0x0b, &value, 1)) result.charging = ((value >> 3) & 3) == 1 || ((value >> 3) & 3) == 2;
     if (read_reg(charger, 0x11, &value, 1)) result.usb_connected = (value & 0x80) != 0;
-    result.wifi_connected = wifi_has_ip;
-    wifi_ap_record_t ap = {};
-    if (wifi_started && wifi_has_ip && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) result.wifi_rssi = ap.rssi;
+    result.wifi_connected = wifi_has_ip.load();
     return result;
 }

@@ -2,7 +2,7 @@
 
 KoRoFo is standalone ESP-IDF firmware for the LilyGO T5 E-Paper S3 Pro H752-01. It boots directly into a 300 m wide, heading-up map. The Home menu provides Save, Reset and a Komoot list of five planned routes per page. An active GPX route is held in memory.
 
-The top bar shows battery and GPS/Wi-Fi status, with an asterisk while USB is connected. The double-height bottom bar shows the ridden distance, local time and remaining route distance without vertical separators. The route field shows `--.-` when no route is loaded or the remaining distance is unavailable. Distances are in kilometres, without a unit label. The bar uses large bold text, narrowing or reducing it for unusually long values so fields remain readable.
+The top bar shows battery and GPS status, with an asterisk while USB is connected. A filled circle beside WiFi means the hotspot has assigned an IP address. An outlined circle means it is disconnected. The indicator does not measure signal strength. The double-height bottom bar shows the ridden distance, local time and remaining route distance without vertical separators. The route field shows `--.-` when no route is loaded or the remaining distance is unavailable. Distances are in kilometres, without a unit label. The bar uses large bold text, narrowing or reducing it for unusually long values so fields remain readable.
 
 The three bottom-bar cells reserve room for the distance, a 24-hour time such as `03:05`, and remaining route distance such as `12.3`. The ridden-distance field reserves space through 999.9 kilometres. Values above that are displayed as 999.9; the actual recorded distance is not capped. Unusually long route values may require a smaller font.
 

@@ -25,7 +25,6 @@ struct KoRoFoStatus {
     bool charging;
     bool usb_connected;
     bool wifi_connected;
-    int wifi_rssi;
     int64_t gps_fix_us;
     float gps_elevation;
     bool gps_has_elevation;

@@ -391,8 +391,12 @@ void status_bar(const KoRoFoStatus &s)
     int gps_level = s.gps_fix ? std::min(4, std::max(1, s.satellites / 3)) : 0;
     bars(320, gps_level);
     text("WiFi", 394, 28);
-    int wifi_level = !s.wifi_connected ? 0 : s.wifi_rssi >= -55 ? 4 : s.wifi_rssi >= -65 ? 3 : s.wifi_rssi >= -75 ? 2 : 1;
-    bars(451, wifi_level);
+    // Connection indicator only. An outlined circle means disconnected.
+    if (s.wifi_connected) epd_fill_circle(465, 20, 7, BLACK, pixels);
+    else {
+        epd_fill_circle(465, 20, 7, BLACK, pixels);
+        epd_fill_circle(465, 20, 5, WHITE, pixels);
+    }
 }
 
 }

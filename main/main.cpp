@@ -55,14 +55,11 @@ enum class Screen { Map, Menu, Komoot, RouteQr };
 
 bool status_changed(const KoRoFoStatus &a, const KoRoFoStatus &b)
 {
-    auto wifi_level = [](const KoRoFoStatus &s) {
-        return !s.wifi_connected ? 0 : s.wifi_rssi >= -55 ? 4 : s.wifi_rssi >= -65 ? 3 : s.wifi_rssi >= -75 ? 2 : 1;
-    };
     auto gps_level = [](const KoRoFoStatus &s) {
         return s.gps_fix ? fmin(4, fmax(1, s.satellites / 3)) : 0;
     };
     return a.battery_percent != b.battery_percent || a.usb_connected != b.usb_connected ||
-           wifi_level(a) != wifi_level(b) || gps_level(a) != gps_level(b);
+           a.wifi_connected != b.wifi_connected || gps_level(a) != gps_level(b);
 }
 
 bool route_display_changed(const GpxRouteProgress &a, const GpxRouteProgress &b)

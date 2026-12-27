@@ -8,7 +8,7 @@ The [heading-up navigation notes](HEADING_UP.md) record the movement filter, scr
 
 - Standalone ESP-IDF firmware boots straight into the map on the LilyGO T5 E-Paper S3 Pro H752-01. There is no factory menu to enter. The factory-based prototypes remain available separately.
 - The white view is 300 m wide. Roads and paths are drawn two pixels thick for visibility. A filled, elongated black triangle marks the GPS position one-third of the map height above the bottom. Its tip points up as the map turns to keep the direction of travel up. There are no building or garden outlines, points of interest, street names, or debug text on the map.
-- The top bar shows battery percentage, an asterisk only while USB is connected, GPS signal bars and Wi-Fi signal bars. Debug information goes to the serial console. The map has no bottom-left label.
+- The top bar shows battery percentage, an asterisk only while USB is connected, GPS signal bars and a Wi-Fi connection indicator. A filled circle means the hotspot has assigned an IP address. An outlined circle means disconnected. Debug information goes to the serial console. The map has no bottom-left label.
 - The firmware mounts the TF card, reads its Wi-Fi and service settings, starts GPS and connects Wi-Fi. A missing card displays “You must supply a TF card for this device to work” and retries mounting. Missing settings show a configuration message.
 - GPS movement changes the map view. The firmware reads saved tiles from the TF card and downloads ready tiles from the service. When the network is unavailable, previously saved tiles can still be drawn. An uncached area may remain blank until a tile is available.
 - In the emulator, click the GPS position map or use the arrow keys after **GPS ready**. Each arrow step moves 10 m. **Start 10 km/h ride** follows a repeating path with a turn every 30 seconds. The device map updates after the e-paper refresh.
@@ -115,6 +115,10 @@ On 27 December, inspection of the saved 275,666-byte GPX found 3,279 valid times
 The uploader now reads a bounded response into PSRAM, logs transfer progress and the tour ID, and checks the reported distance and map image up to four times. It reports an unconfirmed tour when the distance does not match or the map is missing. Power Off is crossed out while saving, uploading or checking. The menu shows the result. Host tests cover full and interrupted transfers above 4 KB. Physical upload verification remains pending.
 
 Both firmware builds and all host tests passed. The device application was flashed and its hash verified. Startup mounted the TF card and received GPS data at 9600 baud. The configured Wi-Fi access point was not found during the startup check. A new on-device upload and the Power Off lock still need a live test.
+
+Wi-Fi status now uses the driver's connection events and a filled or outlined circle. The firmware no longer requests the access point record for RSSI on each status read. The connection task sleeps while connected and backs off failed attempts from 5 seconds to a maximum of 120 seconds. ESP-IDF's minimum modem power saving remains enabled. The RSSI call did not request a scan, so savings while connected are unmeasured and may be small. Less frequent retries may delay reconnection when the hotspot returns. Physical battery use and hotspot reconnection still need testing.
+
+Both builds and all host tests passed. The Wi-Fi build was flashed and its hash verified. Startup mounted the TF card and received GPS data at 9600 baud. The configured hotspot was not found during the startup check. Live connection indication and battery savings remain to be verified.
 
 The revised menu and both Flip states were verified in the emulator on 17 December. Both build profiles and all host tests passed.
 

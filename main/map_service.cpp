@@ -1,4 +1,5 @@
 #include "map_service.h"
+#include "https_slot.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -57,13 +58,14 @@ bool tile_reference(const cJSON *item, Tile &tile)
 
 esp_http_client_handle_t http_open(const char *url, int &status)
 {
+    if (!https_slot_take()) return nullptr;
     esp_http_client_config_t options = {};
     options.url = url;
     options.timeout_ms = 30000;
     options.buffer_size = 4096;
     options.crt_bundle_attach = esp_crt_bundle_attach;
     auto client = esp_http_client_init(&options);
-    if (!client) return nullptr;
+    if (!client) { https_slot_give(); return nullptr; }
     esp_err_t error = esp_http_client_open(client, 0);
     if (error != ESP_OK) {
         printf("KoRoFo HTTPS open failed: %s. Internal free %u, largest %u; PSRAM free %u, largest %u.\n",
@@ -72,7 +74,7 @@ esp_http_client_handle_t http_open(const char *url, int &status)
                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
                static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)),
                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
-        esp_http_client_cleanup(client); return nullptr;
+        esp_http_client_cleanup(client); https_slot_give(); return nullptr;
     }
     int64_t headers = esp_http_client_fetch_headers(client);
     if (headers < 0) {
@@ -81,6 +83,7 @@ esp_http_client_handle_t http_open(const char *url, int &status)
                static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)),
                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)));
         esp_http_client_cleanup(client);
+        https_slot_give();
         return nullptr;
     }
     status = esp_http_client_get_status_code(client);
@@ -91,6 +94,7 @@ void http_close(esp_http_client_handle_t client)
 {
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
+    https_slot_give();
 }
 
 bool digest_matches(FILE *file, const Tile &tile)

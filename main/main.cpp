@@ -16,6 +16,7 @@
 #include "map_projection.h"
 #include "map_renderer.h"
 #include "map_service.h"
+#include "https_slot.h"
 #include "komoot_service.h"
 #include "loaded_route.h"
 #include "menu_layout.h"
@@ -110,6 +111,11 @@ extern "C" void app_main()
         return;
     }
     hardware_start_wifi(settings);
+    if (!https_slot_init()) {
+        puts("KoRoFo: HTTPS initialization failed.");
+        renderer_message("Network initialization failed");
+        return;
+    }
     if (!map_service_start(settings)) {
         puts("KoRoFo: map service could not start.");
         renderer_message("Map service could not be started");
@@ -150,7 +156,8 @@ extern "C" void app_main()
     char download_error[80] = {};
     uint32_t request_id = 0;
     ActivityStatus activity = activity_status();
-    renderer_activity(activity.distance_metres / 1000, activity.can_save);
+    bool power_locked = KoRoFoMenu::power_off_locked(activity.busy, komoot_upload_pending());
+    renderer_activity(activity.distance_metres / 1000, activity.can_save, power_locked);
     int64_t navigation_fix_us = -1;
 #ifndef KOROFO_RIDE_TEST
     int64_t last_fix_us = -1;
@@ -200,11 +207,18 @@ extern "C" void app_main()
         }
 #endif
         KomootUploadResult upload;
-        while (komoot_take_upload(upload)) activity_upload_result(upload.success, upload.message);
+        while (komoot_take_upload(upload)) {
+            activity_upload_result(upload.success, upload.message);
+            renderer_upload_status(upload.success ? "Komoot tour verified" : "Check Komoot before retrying");
+            if (screen == Screen::Menu) screen_dirty = true;
+        }
         ActivityStatus updated = activity_status();
-        if (screen == Screen::Menu && updated.can_save != activity.can_save) screen_dirty = true;
+        bool updated_lock = KoRoFoMenu::power_off_locked(updated.busy, komoot_upload_pending());
+        if (screen == Screen::Menu && (updated.can_save != activity.can_save || updated_lock != power_locked))
+            screen_dirty = true;
         activity = updated;
-        renderer_activity(activity.distance_metres / 1000, activity.can_save);
+        power_locked = updated_lock;
+        renderer_activity(activity.distance_metres / 1000, activity.can_save, power_locked);
         KoRoFoInput input;
         bool clean_requested = false;
         while (touch_input_take(input)) {
@@ -217,9 +231,19 @@ extern "C" void app_main()
                 screen_dirty = true;
             } else if (input.touch && screen == Screen::Menu) {
                 if (KoRoFoMenu::save.contains(input.x, input.y)) {
-                    if (activity.can_save && activity_request_save()) screen_dirty = true;
+                    if (activity.can_save && activity_request_save()) {
+                        renderer_upload_status("");
+                        power_locked = true;
+                        renderer_activity(activity.distance_metres / 1000, false, true);
+                        screen_dirty = true;
+                    }
                 } else if (KoRoFoMenu::reset.contains(input.x, input.y)) {
-                    if (activity_request_reset()) screen_dirty = true;
+                    if (activity_request_reset()) {
+                        renderer_upload_status("");
+                        power_locked = true;
+                        renderer_activity(activity.distance_metres / 1000, false, true);
+                        screen_dirty = true;
+                    }
                 } else if (loaded_route() && KoRoFoMenu::route_qr.contains(input.x, input.y)) {
                     screen = Screen::RouteQr;
                     screen_dirty = true;
@@ -235,6 +259,7 @@ extern "C" void app_main()
                     screen = Screen::Komoot;
                     request_page(0);
                 } else if (KoRoFoMenu::power_off.contains(input.x, input.y)) {
+                    if (KoRoFoMenu::power_off_locked(activity_status().busy, komoot_upload_pending())) continue;
                     if (current.usb_connected) {
                         renderer_message("Disconnect USB, then select Power Off");
                         vTaskDelay(pdMS_TO_TICKS(2000));
@@ -264,7 +289,7 @@ extern "C" void app_main()
                         // Keep the final map and statistics visible, even though
                         // the active ride and in-memory route are now discarded.
                         loaded_route_clear();
-                        renderer_activity(final_activity.distance_metres / 1000, final_activity.can_save);
+                        renderer_activity(final_activity.distance_metres / 1000, final_activity.can_save, false);
                         renderer_status(hardware_status());
                         renderer_distance();
                         renderer_powered_off();

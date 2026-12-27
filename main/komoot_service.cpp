@@ -1,4 +1,6 @@
 #include "komoot_service.h"
+#include "komoot_upload_stream.h"
+#include "https_slot.h"
 #include "hardware.h"
 #include "komoot_profile.h"
 
@@ -7,6 +9,7 @@
 #include <cstring>
 #include <cmath>
 #include <ctime>
+#include <atomic>
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
@@ -22,34 +25,40 @@ namespace {
 constexpr size_t MAX_BODY = 256 * 1024;
 constexpr size_t MAX_GPX = 2 * 1024 * 1024;
 enum class RequestKind { Page, Download, Upload };
-struct Request { RequestKind kind; unsigned page; uint32_t id; KomootRoute route; char path[160]; };
+struct Request { RequestKind kind; unsigned page; uint32_t id; KomootRoute route; char path[160]; double distance_metres; };
 QueueHandle_t requests = nullptr, results = nullptr, downloads = nullptr, uploads = nullptr;
+std::atomic<unsigned> uploads_pending{0};
 char login[192], password[192], username[192], token[256];
 char upload_sport[32] = "mtb", upload_visibility[8] = "public";
 char upload_name[KOMOOT_ACTIVITY_NAME_SIZE] = "MTB Ride";
 
 struct Body { char *data; size_t length, capacity; bool overflow; size_t limit; };
 
+bool append_body(Body &body, const char *data_in, size_t length)
+{
+    size_t limit = body.limit ? body.limit : MAX_BODY;
+    if (length > limit - body.length) { body.overflow = true; return false; }
+    size_t needed = body.length + length + 1;
+    if (needed > body.capacity) {
+        size_t capacity = body.capacity ? body.capacity : 4096;
+        while (capacity < needed) capacity *= 2;
+        if (capacity > limit + 1) capacity = limit + 1;
+        auto *data = static_cast<char *>(heap_caps_realloc(body.data, capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!data) return false;
+        body.data = data;
+        body.capacity = capacity;
+    }
+    memcpy(body.data + body.length, data_in, length);
+    body.length += length;
+    body.data[body.length] = 0;
+    return true;
+}
+
 esp_err_t collect(esp_http_client_event_t *event)
 {
     if (event->event_id != HTTP_EVENT_ON_DATA || event->data_len <= 0) return ESP_OK;
     auto *body = static_cast<Body *>(event->user_data);
-    size_t needed = body->length + static_cast<size_t>(event->data_len) + 1;
-    size_t limit = body->limit ? body->limit : MAX_BODY;
-    if (needed > limit + 1) { body->overflow = true; return ESP_FAIL; }
-    if (needed > body->capacity) {
-        size_t capacity = body->capacity ? body->capacity : 4096;
-        while (capacity < needed) capacity *= 2;
-        if (capacity > limit + 1) capacity = limit + 1;
-        auto *data = static_cast<char *>(heap_caps_realloc(body->data, capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (!data) return ESP_ERR_NO_MEM;
-        body->data = data;
-        body->capacity = capacity;
-    }
-    memcpy(body->data + body->length, event->data, event->data_len);
-    body->length += event->data_len;
-    body->data[body->length] = 0;
-    return ESP_OK;
+    return append_body(*body, static_cast<const char *>(event->data), event->data_len) ? ESP_OK : ESP_FAIL;
 }
 
 void encode_segment(const char *input, char *out, size_t capacity)
@@ -84,6 +93,8 @@ bool get(const char *url, const char *user, const char *secret, bool hal, Body &
 {
     char authorization[620];
     if (!basic_auth(user, secret, authorization, sizeof(authorization))) return false;
+    HttpsSlot slot;
+    if (!slot) { memset(authorization, 0, sizeof(authorization)); return false; }
     esp_http_client_config_t config = {};
     config.url = url;
     config.timeout_ms = 25000;
@@ -281,6 +292,8 @@ bool set_tour_visibility(const char *id)
     char url[128], authorization[620];
     snprintf(url, sizeof(url), "https://api.komoot.de/v007/tours/%s", id);
     if (!basic_auth(username, token, authorization, sizeof(authorization))) return false;
+    HttpsSlot slot;
+    if (!slot) { memset(authorization, 0, sizeof(authorization)); return false; }
     esp_http_client_config_t config = {};
     config.url = url; config.method = HTTP_METHOD_PATCH; config.timeout_ms = 25000;
     config.crt_bundle_attach = esp_crt_bundle_attach; config.disable_auto_redirect = true;
@@ -299,7 +312,7 @@ bool set_tour_visibility(const char *id)
     return error == ESP_OK && status >= 200 && status < 300;
 }
 
-KomootUploadResult upload_activity(const char *path)
+KomootUploadResult upload_activity(const char *path, double distance_metres)
 {
     KomootUploadResult result = {};
     auto fail = [&](const char *message) {
@@ -322,6 +335,11 @@ KomootUploadResult upload_activity(const char *path)
     if (!basic_auth(username, token, authorization, sizeof(authorization))) {
         fclose(file); return fail("Komoot authentication failed.");
     }
+    HttpsSlot slot;
+    if (!slot) {
+        fclose(file); memset(authorization, 0, sizeof(authorization));
+        return fail("Could not start Komoot upload.");
+    }
     // Matches kompy upload_tour for a GPX completed activity.
     esp_http_client_config_t config = {};
     char title[sizeof(upload_name) * 3 + 1], url[512];
@@ -338,52 +356,84 @@ KomootUploadResult upload_activity(const char *path)
     esp_http_client_set_header(client, "User-Agent", "kompy/0.2.0 (+https://github.com/Tsadoq/kompy)");
     esp_http_client_set_header(client, "Content-Type", "application/octet-stream");
     esp_http_client_set_header(client, "Accept", "application/hal+json");
-    bool ok = esp_http_client_open(client, length) == ESP_OK;
-    char buffer[1024];
-    long sent = 0;
-    while (ok && sent < length) {
-        size_t n = fread(buffer, 1, std::min<size_t>(sizeof(buffer), length - sent), file);
-        if (!n) { ok = false; break; }
-        size_t offset = 0;
-        while (offset < n) {
-            int written = esp_http_client_write(client, buffer + offset, n - offset);
-            if (written <= 0) { ok = false; break; }
-            offset += written;
-        }
-        sent += offset;
-    }
+    esp_err_t open_error = esp_http_client_open(client, length);
+    size_t sent = 0;
+    bool ok = open_error == ESP_OK && komoot_send_upload(length, sent,
+        [&](char *buffer, size_t size) { return fread(buffer, 1, size, file); },
+        [&](const char *buffer, size_t size) { return esp_http_client_write(client, buffer, size); });
     int status = 0;
-    char response[4096] = {};
-    int received = 0;
-    if (ok && sent == length && esp_http_client_fetch_headers(client) >= 0) {
+    int64_t headers = -1;
+    bool response_ok = false;
+    Body response = {};
+    if (ok && sent == static_cast<size_t>(length) && (headers = esp_http_client_fetch_headers(client)) >= 0) {
         status = esp_http_client_get_status_code(client);
-        received = esp_http_client_read_response(client, response, sizeof(response) - 1);
+        response_ok = komoot_read_upload_response(
+            [&](char *out, size_t size) { return esp_http_client_read(client, out, size); },
+            [&](const char *data, size_t size) { return append_body(response, data, size); },
+            [&] { return esp_http_client_is_complete_data_received(client); });
     }
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
+    slot.release();
     fclose(file);
     memset(authorization, 0, sizeof(authorization));
-    if (!status) return fail("Upload unconfirmed. Check Komoot before retrying.");
+    printf("KoRoFo Komoot upload: open %s, sent %u/%ld bytes, headers %lld, HTTP %d, response %u bytes (%s).\n",
+           esp_err_to_name(open_error), static_cast<unsigned>(sent), length, static_cast<long long>(headers), status,
+           static_cast<unsigned>(response.length), response_ok ? "complete" : "incomplete");
+    if (!status) {
+        release(response);
+        return fail("Upload unconfirmed. Check Komoot before retrying.");
+    }
     if (status < 200 || status >= 300) {
         snprintf(result.message, sizeof(result.message), "Saved on TF card. Komoot HTTP %d.", status);
+        release(response);
         return result;
     }
-    if (status == 202) {
-        result.success = true;
-        return fail("Saved. Komoot already has this activity.");
-    }
-    cJSON *json = received > 0 ? cJSON_ParseWithLength(response, received) : nullptr;
+    cJSON *json = response_ok && response.data ? cJSON_ParseWithLength(response.data, response.length) : nullptr;
     char id[32] = {};
     bool have_id = json && copy_string(cJSON_GetObjectItemCaseSensitive(json, "id"), id, sizeof(id)) &&
         strspn(id, "0123456789") == strlen(id);
     cJSON *visibility = json ? cJSON_GetObjectItemCaseSensitive(json, "status") : nullptr;
     bool matches_visibility = cJSON_IsString(visibility) && !strcmp(visibility->valuestring, upload_visibility);
     cJSON_Delete(json);
+    release(response);
     if (!have_id) return fail("Upload unconfirmed. Check Komoot before retrying.");
-    if (!matches_visibility && !set_tour_visibility(id))
-        return fail("Uploaded. Check Komoot privacy settings.");
+    printf("KoRoFo Komoot upload: tour %s accepted (HTTP %d).\n", id, status);
+    bool verified = false;
+    char tour_url[128];
+    snprintf(tour_url, sizeof(tour_url), "https://api.komoot.de/v007/tours/%s", id);
+    for (unsigned attempt = 0; attempt < 4; ++attempt) {
+        if (attempt) vTaskDelay(pdMS_TO_TICKS(3000 * attempt));
+        Body tour = {};
+        int tour_status = 0;
+        bool fetched = get(tour_url, username, token, true, tour, tour_status);
+        cJSON *details = fetched && tour_status == 200 ? cJSON_ParseWithLength(tour.data, tour.length) : nullptr;
+        cJSON *distance = details ? cJSON_GetObjectItemCaseSensitive(details, "distance") : nullptr;
+        cJSON *map = details ? cJSON_GetObjectItemCaseSensitive(details, "map_image") : nullptr;
+        bool has_map = (cJSON_IsObject(map) && map->child) ||
+            (cJSON_IsString(map) && map->valuestring && *map->valuestring);
+        if (has_map && cJSON_IsNumber(distance) && komoot_distance_matches(distance->valuedouble, distance_metres))
+            verified = true;
+        cJSON *visibility = details ? cJSON_GetObjectItemCaseSensitive(details, "status") : nullptr;
+        if (cJSON_IsString(visibility)) matches_visibility = !strcmp(visibility->valuestring, upload_visibility);
+        printf("KoRoFo Komoot verify: tour %s, attempt %u, HTTP %d, distance %.1f/%.1f m, map %s.\n",
+               id, attempt + 1, tour_status, cJSON_IsNumber(distance) ? distance->valuedouble : -1.0,
+               distance_metres, has_map ? "ready" : "pending");
+        cJSON_Delete(details);
+        release(tour);
+        if (verified) break;
+    }
+    if (!matches_visibility && !set_tour_visibility(id)) {
+        snprintf(result.message, sizeof(result.message), "Tour %.24s uploaded. Check Komoot privacy settings.", id);
+        return result;
+    }
+    if (!verified) {
+        snprintf(result.message, sizeof(result.message), "Tour %.24s is unconfirmed. Check Komoot before retrying.", id);
+        return result;
+    }
     result.success = true;
-    return fail("Saved and uploaded to Komoot.");
+    snprintf(result.message, sizeof(result.message), "Saved and verified as Komoot tour %.24s.", id);
+    return result;
 }
 
 void worker(void *)
@@ -403,8 +453,9 @@ void worker(void *)
             if (xQueueSend(downloads, &download, portMAX_DELAY) != pdTRUE)
                 komoot_release_download(download);
         } else {
-            KomootUploadResult result = upload_activity(request.path);
+            KomootUploadResult result = upload_activity(request.path, request.distance_metres);
             xQueueSend(uploads, &result, portMAX_DELAY);
+            --uploads_pending;
         }
     }
 }
@@ -432,14 +483,19 @@ bool komoot_service_start(const KoRoFoSettings &settings)
     return true;
 }
 
-bool komoot_request_upload(const char *path)
+bool komoot_request_upload(const char *path, double distance_metres)
 {
     if (!requests || !path || strlen(path) >= sizeof(Request::path)) return false;
     Request request = {};
     request.kind = RequestKind::Upload;
+    request.distance_metres = distance_metres;
     snprintf(request.path, sizeof(request.path), "%s", path);
-    return xQueueSend(requests, &request, 0) == pdTRUE;
+    ++uploads_pending;
+    if (xQueueSend(requests, &request, 0) == pdTRUE) return true;
+    --uploads_pending;
+    return false;
 }
+bool komoot_upload_pending() { return uploads_pending.load() != 0; }
 bool komoot_take_upload(KomootUploadResult &result)
 {
     return uploads && xQueueReceive(uploads, &result, 0) == pdTRUE;

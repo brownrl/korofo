@@ -46,6 +46,8 @@ bool first_refresh = true;
 double activity_km = 0;
 GpxRouteProgress route_progress = {};
 bool activity_can_save = false;
+bool power_off_locked = false;
+char upload_status[80] = {};
 
 void rect(int x, int y, int w, int h, uint8_t color)
 {
@@ -528,10 +530,16 @@ void renderer_status(const KoRoFoStatus &status)
     if (error != EPD_DRAW_SUCCESS) printf("KoRoFo status update failed (0x%x).\n", error);
 }
 
-void renderer_activity(double kilometres, bool can_save)
+void renderer_activity(double kilometres, bool can_save, bool locked)
 {
     activity_km = kilometres;
     activity_can_save = can_save;
+    power_off_locked = locked;
+}
+
+void renderer_upload_status(const char *message)
+{
+    snprintf(upload_status, sizeof(upload_status), "%s", message ? message : "");
 }
 
 void renderer_route_progress(const GpxRouteProgress &progress) { route_progress = progress; }
@@ -661,18 +669,21 @@ void page_start(const KoRoFoStatus &status, const char *title)
 }
 
 namespace {
+void cross_out(const KoRoFoMenu::Rect &box)
+{
+    for (int offset = -1; offset <= 1; ++offset) {
+        epd_draw_line(box.x + 12 + offset, box.y + 10, box.x + box.w - 12 + offset, box.y + box.h - 10, BLACK, pixels);
+        epd_draw_line(box.x + 12 + offset, box.y + box.h - 10, box.x + box.w - 12 + offset, box.y + 10, BLACK, pixels);
+    }
+}
+
 void draw_menu(const KoRoFoStatus &status)
 {
     page_start(status, "KoRoFo");
     button(KoRoFoMenu::save, "Save");
-    if (!activity_can_save) {
-        const auto box = KoRoFoMenu::save;
-        for (int offset = -1; offset <= 1; ++offset) {
-            epd_draw_line(box.x + 12 + offset, box.y + 10, box.x + box.w - 12 + offset, box.y + box.h - 10, BLACK, pixels);
-            epd_draw_line(box.x + 12 + offset, box.y + box.h - 10, box.x + box.w - 12 + offset, box.y + 10, BLACK, pixels);
-        }
-    }
+    if (!activity_can_save) cross_out(KoRoFoMenu::save);
     button(KoRoFoMenu::reset, "Reset");
+    if (upload_status[0]) font_label(FiraSans_12, upload_status, WIDTH / 2, 255, true);
     rect(108, KoRoFoMenu::menu_divider_y, 324, 2, BLACK);
     button(KoRoFoMenu::komoot, "Komoot");
     if (const LoadedRoute *loaded = loaded_route()) {
@@ -685,6 +696,7 @@ void draw_menu(const KoRoFoStatus &status)
         button(KoRoFoMenu::remove, "Remove");
     }
     button(KoRoFoMenu::power_off, "Power Off");
+    if (power_off_locked) cross_out(KoRoFoMenu::power_off);
 }
 
 bool draw_route_code(const char *id)

@@ -4,6 +4,10 @@
 int main()
 {
     using namespace KoRoFoMenu;
+    static_assert(!power_off_locked(false, false));
+    static_assert(power_off_locked(true, false));
+    static_assert(power_off_locked(false, true));
+    static_assert(power_off_locked(true, true));
     assert(save.contains(24, 136) && save.contains(263, 235));
     assert(!save.contains(264, 205) && !save.contains(24, 236));
     assert(reset.contains(276, 136) && reset.contains(515, 235));

@@ -47,5 +47,6 @@ struct KomootUploadResult {
     char message[80];
 };
 // Uploads the saved GPX as a completed activity in the background.
-bool komoot_request_upload(const char *path);
+bool komoot_request_upload(const char *path, double distance_metres);
+bool komoot_upload_pending();
 bool komoot_take_upload(KomootUploadResult &result);

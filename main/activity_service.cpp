@@ -68,8 +68,9 @@ void worker(void *)
             std::string path;
             if (!store.save(path)) { puts("KoRoFo could not save activity."); publish(store, true); continue; }
             // The GPX is safe on the card before the active journal is cleared.
+            double distance = store.distance_metres();
             bool cleared = store.reset();
-            bool queued = komoot_request_upload(path.c_str());
+            bool queued = komoot_request_upload(path.c_str(), distance);
             if (!cleared) puts("KoRoFo saved activity but could not reset recording.");
             if (!queued) puts("KoRoFo saved activity but could not queue Komoot upload.");
             publish(store, true);

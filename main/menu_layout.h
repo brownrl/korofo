@@ -26,5 +26,8 @@ constexpr Rect retry = {170, 590, 200, 80};
 constexpr Rect flip = {24, 590, 240, 90};
 constexpr Rect remove = {276, 590, 240, 90};
 constexpr Rect power_off = {24, 750, 492, 80};
+constexpr bool power_off_locked(bool activity_busy, bool upload_pending) {
+    return activity_busy || upload_pending;
+}
 constexpr Rect route_arrow(unsigned index) { return {452, 132 + static_cast<int>(index) * 140, 64, 78}; }
 }

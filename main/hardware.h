@@ -40,6 +40,7 @@ bool hardware_start_gps();
 void hardware_start_wifi(const KoRoFoSettings &settings);
 KoRoFoStatus hardware_status();
 bool hardware_wifi_connected();
+void hardware_request_wifi_reconnect();
 enum class UsbPowerState { Disconnected, Connected, Unknown };
 UsbPowerState hardware_usb_power_state();
 void hardware_set_clock_from_rtc();

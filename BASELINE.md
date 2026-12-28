@@ -59,7 +59,7 @@ The [heading-up navigation notes](HEADING_UP.md) record the movement filter, scr
 
 ## Map and service contract
 
-- The device computes the H3 resolution 7 index from latitude and longitude using the vendored H3 C library. It requests `GET /map?lat=...&lng=...` on entering a different cell. The service returns metadata for the requested cell and its immediate neighbors.
+- The device computes the H3 resolution 7 index from latitude and longitude using the vendored H3 C library. It requests `GET /map?lat=...&lng=...` on entering a different cell. After 60 seconds without a map request it also attempts a request using the latest position, even while stationary. The minute interval begins after a valid GPS fix and continues using the last fix if GPS is lost. Normal map requests reset the interval. A disconnected device can wake the Wi-Fi reconnect task and wait up to eight seconds for an IP address. Network delays and the shared rate limit can delay the request. The service returns metadata for the requested cell and its immediate neighbors.
 - Laravel stores cell and batch metadata in PostgreSQL and tile objects on its configured filesystem. A request can queue missing or expired cells in its own neighbor ring. Separate requests are not merged. The worker groups that request's eligible cells into an Overpass query and clips geometry into individual files. It does not recursively expand the ring.
 - The service defaults to two years of freshness. The public object key is deterministic, `tiles/<H3-index>.h3d.zlib`, and is overwritten when that cell is regenerated. Keep the Overpass key on the server. The worker streams the XML response through `XMLReader` and removes the temporary response file after parsing to reduce memory use.
 - Keep the service's Overpass requests serialized and respect provider backoff. The device limits map API calls to ten per minute. Ready responses use HTTP 200, pending responses 202, and deferred failures may use 503. KoRoFo retries 202 after five seconds, uses a valid 503 retry hint when supplied, and otherwise backs off for 60 seconds.
@@ -170,6 +170,8 @@ Battery percentage is polled at startup and once per minute. USB status is polle
 Both builds and all host tests passed, including power polling intervals. The device application was flashed and its hash verified. Startup mounted the TF card and received GPS data at 9600 baud. The hotspot was unavailable during startup. USB indication and battery savings still need physical verification.
 
 Both firmware profiles and all host tests passed for the per-activity status change. The device application was flashed and its hash verified. Startup mounted the TF card and received GPS data at 9600 baud. The hotspot was not found indoors. A new ride is needed to verify the on-device upload and status files.
+
+The map heartbeat interval has host tests for the one-minute boundary, normal requests resetting the interval and timer rollover. Both firmware profiles and all host tests passed. The change has not been flashed or tested on a ride. The serial log reports Wi-Fi connection state and HTTP status for minute checks.
 
 ## Where to look
 

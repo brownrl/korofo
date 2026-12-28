@@ -40,6 +40,7 @@ KoRoFoStatus status = {false, 0, 0, 0, -1, false, false, 0, 0, false, false, 0};
 int64_t last_gps_us = 0;
 int64_t last_course_us = 0;
 std::atomic<bool> wifi_has_ip{false};
+std::atomic<bool> wifi_backing_off{false}, wifi_retry_requested{false};
 TaskHandle_t wifi_worker = nullptr;
 bool network_time_started = false;
 std::atomic_flag rtc_write_busy = ATOMIC_FLAG_INIT;
@@ -238,6 +239,7 @@ void wifi_reconnect_task(void *)
     while (true) {
         if (wifi_has_ip.load()) {
             retry_ms = KoRoFoWifi::initial_retry_ms;
+            wifi_retry_requested = false;
             // Sleep until the driver reports a connection change.
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
@@ -251,11 +253,14 @@ void wifi_reconnect_task(void *)
         // Notifications from a failed attempt must not bypass the backoff.
         const TickType_t start = xTaskGetTickCount();
         const TickType_t wait = pdMS_TO_TICKS(retry_ms);
+        wifi_backing_off = true;
         while (!wifi_has_ip.load()) {
+            if (wifi_retry_requested.exchange(false)) break;
             TickType_t elapsed = xTaskGetTickCount() - start;
             if (elapsed >= wait) break;
             ulTaskNotifyTake(pdTRUE, wait - elapsed);
         }
+        wifi_backing_off = false;
         retry_ms = KoRoFoWifi::next_retry_ms(retry_ms);
     }
 }
@@ -416,6 +421,13 @@ bool hardware_power_off()
 }
 
 bool hardware_wifi_connected() { return wifi_has_ip.load(); }
+void hardware_request_wifi_reconnect()
+{
+    if (!wifi_has_ip.load() && wifi_worker && wifi_backing_off.load()) {
+        wifi_retry_requested = true;
+        xTaskNotifyGive(wifi_worker);
+    }
+}
 
 UsbPowerState hardware_usb_power_state()
 {

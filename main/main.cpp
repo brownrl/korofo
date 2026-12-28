@@ -376,6 +376,9 @@ extern "C" void app_main()
             if (current.gps_fix_us != navigation_fix_us) {
                 navigation.update(current.latitude, current.longitude, current.gps_has_course, current.gps_course_degrees);
                 navigation_fix_us = current.gps_fix_us;
+#ifndef KOROFO_RIDE_TEST
+                map_service_update_position(current.latitude, current.longitude, current_cell);
+#endif
             }
             if (strcmp(cell, current_cell) != 0) {
                 snprintf(cell, sizeof(cell), "%s", current_cell);

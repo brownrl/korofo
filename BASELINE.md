@@ -1,6 +1,6 @@
 # KoRoFo working baseline
 
-Updated 26 December 2026. The [previous map baseline](BASELINE_2026-12-17.md) preserves the state before the Home menu and Komoot list. This is the minimum working experience to preserve as KoRoFo and the offline map service evolve. The emulator has demonstrated the full map flow. Physical checks cover selected behavior, including the synthetic ride timing described below.
+Updated 28 December 2026. The [previous map baseline](BASELINE_2026-12-17.md) preserves the state before the Home menu and Komoot list. This is the minimum working experience to preserve as KoRoFo and the offline map service evolve. The emulator has demonstrated the full map flow. Physical checks cover selected behavior, including the synthetic ride timing described below.
 
 The [heading-up navigation notes](HEADING_UP.md) record the movement filter, screen layout, emulator results and remaining hardware checks.
 
@@ -25,9 +25,11 @@ The [heading-up navigation notes](HEADING_UP.md) record the movement filter, scr
 - The loaded route also has a **QR** button beside its details. It opens a modal with a large QR code for `https://www.komoot.com/tour/<id>` and an **X** button to return to the menu. The code is generated locally using [Project Nayuki's QR Code generator](https://github.com/nayuki/QR-Code-generator) version 1.8.0, with a white border for scanning. Route access depends on its visibility in Komoot.
 - A new selection replaces the old route only after a successful download. The GPX download is limited to 2 MB. Errors leave the previous route intact and offer Retry or Back. The active route is not yet saved to the TF card and is lost on reboot.
 
+- A verified tour gets a same-base-name `.uploaded` file beside the saved GPX. A terminal upload or verification error gets a `.error` file with the message and available diagnostics. A verified tour with a privacy-setting error gets both. Status files are written before Power Off is unlocked. Interrupted processing or a card write failure can leave no status file.
+
 ### Current menu and activity behavior
 
-- Komoot’s list uses **X** to return. Save and Reset leave the menu free of activity status messages. A successful save clears the counter and disables Save; Reset clears the counter. Upload outcomes go to the serial console.
+- Komoot’s list uses **X** to return. A successful save clears the counter and disables Save; Reset clears the counter. Upload outcomes go to the serial console and to the per-activity status files.
 - Set `KOMOOT_ACTIVITY_NAME` in `SETTINGS.INI` to customize the GPX and upload name. The default is `MTB Ride`. The sport and visibility remain independently configurable.
 - Activity GPX exports omit all elevation elements, even for older journals containing GPS altitude. Komoot documents that it fills missing elevation values during import. KoRoFo does not query Overpass for elevation.
 
@@ -166,6 +168,8 @@ The position marker and map anchor moved to one-quarter of the usable map height
 Battery percentage is polled at startup and once per minute. USB status is polled every two seconds and checked live before shutdown. The unused charging-status read was removed. Komoot checks Wi-Fi directly without reading the power registers. Physical power savings remain unmeasured.
 
 Both builds and all host tests passed, including power polling intervals. The device application was flashed and its hash verified. Startup mounted the TF card and received GPS data at 9600 baud. The hotspot was unavailable during startup. USB indication and battery savings still need physical verification.
+
+Both firmware profiles and all host tests passed for the per-activity status change. The device application was flashed and its hash verified. Startup mounted the TF card and received GPS data at 9600 baud. The hotspot was not found indoors. A new ride is needed to verify the on-device upload and status files.
 
 ## Where to look
 

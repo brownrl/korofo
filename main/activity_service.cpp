@@ -1,4 +1,5 @@
 #include "activity_service.h"
+#include "activity_upload_status.h"
 #include "komoot_service.h"
 #include "komoot_profile.h"
 
@@ -72,7 +73,12 @@ void worker(void *)
             bool cleared = store.reset();
             bool queued = komoot_request_upload(path.c_str(), distance);
             if (!cleared) puts("KoRoFo saved activity but could not reset recording.");
-            if (!queued) puts("KoRoFo saved activity but could not queue Komoot upload.");
+            if (!queued) {
+                puts("KoRoFo saved activity but could not queue Komoot upload.");
+                if (!activity_write_upload_status(path.c_str(), false, false,
+                        "Could not queue Komoot upload.", nullptr))
+                    puts("KoRoFo could not write activity upload error file.");
+            }
             publish(store, true);
         }
     }

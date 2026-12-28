@@ -1,10 +1,12 @@
 #include "komoot_service.h"
+#include "activity_upload_status.h"
 #include "komoot_upload_stream.h"
 #include "https_slot.h"
 #include "hardware.h"
 #include "komoot_profile.h"
 
 #include <cstdio>
+#include <cerrno>
 #include <algorithm>
 #include <cstring>
 #include <cmath>
@@ -89,7 +91,8 @@ bool basic_auth(const char *user, const char *secret, char *authorization, size_
     return true;
 }
 
-bool get(const char *url, const char *user, const char *secret, bool hal, Body &body, int &status, bool gpx = false)
+bool get(const char *url, const char *user, const char *secret, bool hal, Body &body, int &status,
+         bool gpx = false, char *diagnostic = nullptr, size_t diagnostic_size = 0)
 {
     char authorization[620];
     if (!basic_auth(user, secret, authorization, sizeof(authorization))) return false;
@@ -111,6 +114,14 @@ bool get(const char *url, const char *user, const char *secret, bool hal, Body &
     esp_http_client_set_header(client, "User-Agent", "kompy/0.2.0 (+https://github.com/Tsadoq/kompy)");
     esp_err_t result = esp_http_client_perform(client);
     status = esp_http_client_get_status_code(client);
+    if (diagnostic && diagnostic_size) {
+        int tls_error = 0, tls_flags = 0;
+        esp_err_t tls = esp_http_client_get_and_clear_last_tls_error(client, &tls_error, &tls_flags);
+        snprintf(diagnostic, diagnostic_size,
+            "GET: %s, HTTP %d, %u bytes, TLS=%s, mbedTLS=%d, flags=0x%x, socket errno=%d.",
+            esp_err_to_name(result), status, static_cast<unsigned>(body.length), esp_err_to_name(tls),
+            tls_error, tls_flags, esp_http_client_get_errno(client));
+    }
     esp_http_client_cleanup(client);
     memset(authorization, 0, sizeof(authorization));
     printf("KoRoFo Komoot request: %s, HTTP %d, %u bytes.\n", esp_err_to_name(result), status,
@@ -138,7 +149,7 @@ bool copy_string(cJSON *value, char *out, size_t size)
     return false;
 }
 
-bool authenticate(KomootPage &page)
+bool authenticate(KomootPage &page, char *diagnostic = nullptr, size_t diagnostic_size = 0)
 {
     if (username[0] && token[0]) return true;
     char encoded[sizeof(login) * 3 + 1], url[sizeof(encoded) + 64];
@@ -146,7 +157,7 @@ bool authenticate(KomootPage &page)
     snprintf(url, sizeof(url), "https://api.komoot.de/v006/account/email/%s/", encoded);
     Body body = {};
     int status = 0;
-    bool ok = get(url, login, password, false, body, status);
+    bool ok = get(url, login, password, false, body, status, false, diagnostic, diagnostic_size);
     memset(url, 0, sizeof(url));
     memset(encoded, 0, sizeof(encoded));
     if (!ok || status != 200) {
@@ -287,7 +298,7 @@ void fetch_gpx(KomootDownload &download)
     printf("KoRoFo GPX prepared: %u direction chevrons.\n", static_cast<unsigned>(download.overlay.count));
 }
 
-bool set_tour_visibility(const char *id)
+bool set_tour_visibility(const char *id, char *diagnostic, size_t diagnostic_size)
 {
     char url[128], authorization[620];
     snprintf(url, sizeof(url), "https://api.komoot.de/v007/tours/%s", id);
@@ -307,25 +318,43 @@ bool set_tour_visibility(const char *id)
     esp_http_client_set_post_field(client, payload, payload_length);
     esp_err_t error = esp_http_client_perform(client);
     int status = esp_http_client_get_status_code(client);
+    int tls_error = 0, tls_flags = 0;
+    esp_err_t tls = esp_http_client_get_and_clear_last_tls_error(client, &tls_error, &tls_flags);
+    snprintf(diagnostic, diagnostic_size,
+        "PATCH: %s, HTTP %d, TLS=%s, mbedTLS=%d, flags=0x%x, socket errno=%d.",
+        esp_err_to_name(error), status, esp_err_to_name(tls), tls_error, tls_flags,
+        esp_http_client_get_errno(client));
     esp_http_client_cleanup(client);
     memset(authorization, 0, sizeof(authorization));
     return error == ESP_OK && status >= 200 && status < 300;
 }
 
-KomootUploadResult upload_activity(const char *path, double distance_metres)
+KomootUploadResult upload_activity(const char *path, double distance_metres, char *detail, size_t detail_size)
 {
     KomootUploadResult result = {};
     auto fail = [&](const char *message) {
         snprintf(result.message, sizeof(result.message), "%s", message);
+        if (!*detail) snprintf(detail, detail_size, "Internal RAM free: %u bytes, largest block: %u bytes. PSRAM free: %u bytes.",
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
         return result;
     };
     if (!login[0] || !password[0]) return fail("Saved on TF card. Set Komoot credentials.");
     if (!hardware_wifi_connected()) return fail("Saved on TF card. Wi-Fi is offline.");
     if (time(nullptr) < 1735689600) return fail("Saved on TF card. Device clock not ready.");
     KomootPage auth = {};
-    if (!authenticate(auth)) return fail("Saved on TF card. Komoot login failed.");
+    char login_detail[256] = {};
+    if (!authenticate(auth, login_detail, sizeof(login_detail))) {
+        snprintf(detail, detail_size, "Komoot login: %s %s", auth.error, login_detail);
+        return fail("Saved on TF card. Komoot login failed.");
+    }
     FILE *file = fopen(path, "rb");
-    if (!file) return fail("Saved on TF card. Could not open GPX.");
+    if (!file) {
+        int error = errno;
+        snprintf(detail, detail_size, "Opening saved GPX: %s (errno %d).", strerror(error), error);
+        return fail("Saved on TF card. Could not open GPX.");
+    }
     if (fseek(file, 0, SEEK_END) != 0) { fclose(file); return fail("Could not read saved GPX."); }
     long length = ftell(file);
     if (length <= 0 || length > 16 * 1024 * 1024 || fseek(file, 0, SEEK_SET) != 0) {
@@ -356,6 +385,8 @@ KomootUploadResult upload_activity(const char *path, double distance_metres)
     esp_http_client_set_header(client, "User-Agent", "kompy/0.2.0 (+https://github.com/Tsadoq/kompy)");
     esp_http_client_set_header(client, "Content-Type", "application/octet-stream");
     esp_http_client_set_header(client, "Accept", "application/hal+json");
+    unsigned free_before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    unsigned largest_before = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     esp_err_t open_error = esp_http_client_open(client, length);
     size_t sent = 0;
     bool ok = open_error == ESP_OK && komoot_send_upload(length, sent,
@@ -372,6 +403,15 @@ KomootUploadResult upload_activity(const char *path, double distance_metres)
             [&](const char *data, size_t size) { return append_body(response, data, size); },
             [&] { return esp_http_client_is_complete_data_received(client); });
     }
+    int tls_error = 0, tls_flags = 0;
+    esp_err_t transport_error = esp_http_client_get_and_clear_last_tls_error(client, &tls_error, &tls_flags);
+    int socket_error = esp_http_client_get_errno(client);
+    snprintf(detail, detail_size,
+        "Upload: open=%s, sent=%u/%ld bytes, headers=%lld, HTTP=%d, response=%u bytes (%s). "
+        "TLS=%s, mbedTLS=%d, flags=0x%x, socket errno=%d. Internal RAM before open: %u free, largest %u bytes.",
+        esp_err_to_name(open_error), static_cast<unsigned>(sent), length, static_cast<long long>(headers),
+        status, static_cast<unsigned>(response.length), response_ok ? "complete" : "incomplete",
+        esp_err_to_name(transport_error), tls_error, tls_flags, socket_error, free_before, largest_before);
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
     slot.release();
@@ -386,6 +426,19 @@ KomootUploadResult upload_activity(const char *path, double distance_metres)
     }
     if (status < 200 || status >= 300) {
         snprintf(result.message, sizeof(result.message), "Saved on TF card. Komoot HTTP %d.", status);
+        // Keep a short server-provided error message when one is available.
+        if (response_ok && response.data && response.length <= 4096) {
+            cJSON *error_json = cJSON_ParseWithLength(response.data, response.length);
+            const char *keys[] = {"message", "error", "detail", "title"};
+            for (const char *key : keys) {
+                cJSON *value = error_json ? cJSON_GetObjectItemCaseSensitive(error_json, key) : nullptr;
+                if (!cJSON_IsString(value) || !value->valuestring || !*value->valuestring) continue;
+                size_t used = strlen(detail);
+                if (used < detail_size) snprintf(detail + used, detail_size - used, " Komoot: %.160s", value->valuestring);
+                break;
+            }
+            cJSON_Delete(error_json);
+        }
         release(response);
         return result;
     }
@@ -406,7 +459,9 @@ KomootUploadResult upload_activity(const char *path, double distance_metres)
         if (attempt) vTaskDelay(pdMS_TO_TICKS(3000 * attempt));
         Body tour = {};
         int tour_status = 0;
-        bool fetched = get(tour_url, username, token, true, tour, tour_status);
+        char fetch_detail[256] = {};
+        bool fetched = get(tour_url, username, token, true, tour, tour_status, false,
+                           fetch_detail, sizeof(fetch_detail));
         cJSON *details = fetched && tour_status == 200 ? cJSON_ParseWithLength(tour.data, tour.length) : nullptr;
         cJSON *distance = details ? cJSON_GetObjectItemCaseSensitive(details, "distance") : nullptr;
         cJSON *map = details ? cJSON_GetObjectItemCaseSensitive(details, "map_image") : nullptr;
@@ -419,12 +474,20 @@ KomootUploadResult upload_activity(const char *path, double distance_metres)
         printf("KoRoFo Komoot verify: tour %s, attempt %u, HTTP %d, distance %.1f/%.1f m, map %s.\n",
                id, attempt + 1, tour_status, cJSON_IsNumber(distance) ? distance->valuedouble : -1.0,
                distance_metres, has_map ? "ready" : "pending");
+        if (!verified) snprintf(detail, detail_size,
+            "Tour %s verification attempt %u: HTTP %d, distance %.1f/%.1f m, map %s. %s",
+            id, attempt + 1, tour_status, cJSON_IsNumber(distance) ? distance->valuedouble : -1.0,
+            distance_metres, has_map ? "ready" : "pending", fetch_detail);
         cJSON_Delete(details);
         release(tour);
         if (verified) break;
     }
-    if (!matches_visibility && !set_tour_visibility(id)) {
+    result.uploaded = verified;
+    char privacy_detail[256] = {};
+    if (!matches_visibility && !set_tour_visibility(id, privacy_detail, sizeof(privacy_detail))) {
         snprintf(result.message, sizeof(result.message), "Tour %.24s uploaded. Check Komoot privacy settings.", id);
+        snprintf(detail, detail_size, "Tour %s: could not confirm or set requested visibility (%s).%s %s",
+                 id, upload_visibility, verified ? "" : " Tour verification is also incomplete.", privacy_detail);
         return result;
     }
     if (!verified) {
@@ -433,6 +496,7 @@ KomootUploadResult upload_activity(const char *path, double distance_metres)
     }
     result.success = true;
     snprintf(result.message, sizeof(result.message), "Saved and verified as Komoot tour %.24s.", id);
+    snprintf(detail, detail_size, "Komoot tour %s, distance %.1f m.", id, distance_metres);
     return result;
 }
 
@@ -453,7 +517,10 @@ void worker(void *)
             if (xQueueSend(downloads, &download, portMAX_DELAY) != pdTRUE)
                 komoot_release_download(download);
         } else {
-            KomootUploadResult result = upload_activity(request.path, request.distance_metres);
+            char detail[512] = {};
+            KomootUploadResult result = upload_activity(request.path, request.distance_metres, detail, sizeof(detail));
+            if (!activity_write_upload_status(request.path, result.uploaded, result.success, result.message, detail))
+                puts("KoRoFo could not write activity upload status file.");
             xQueueSend(uploads, &result, portMAX_DELAY);
             --uploads_pending;
         }

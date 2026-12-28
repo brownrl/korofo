@@ -44,6 +44,7 @@ void komoot_release_download(KomootDownload &download);
 
 struct KomootUploadResult {
     bool success;
+    bool uploaded;
     char message[80];
 };
 // Uploads the saved GPX as a completed activity in the background.

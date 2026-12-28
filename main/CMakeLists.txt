@@ -1,7 +1,7 @@
 set(H3_DIR "${CMAKE_CURRENT_LIST_DIR}/../vendor/h3")
 file(GLOB H3_SOURCES "${H3_DIR}/*.c")
 idf_component_register(
-    SRCS "frontlight.cpp" "main.cpp" "hardware.cpp" "touch_input.cpp" "https_slot.cpp" "komoot_service.cpp" "loaded_route.cpp" "gpx_overlay.cpp" "map_service.cpp" "map_renderer.cpp" "activity_store.cpp" "activity_service.cpp" "../vendor/qrcodegen/qrcodegen.c" ${H3_SOURCES}
+    SRCS "frontlight.cpp" "main.cpp" "hardware.cpp" "touch_input.cpp" "https_slot.cpp" "komoot_service.cpp" "loaded_route.cpp" "gpx_overlay.cpp" "map_service.cpp" "map_renderer.cpp" "activity_store.cpp" "activity_service.cpp" "activity_upload_status.cpp" "../vendor/qrcodegen/qrcodegen.c" ${H3_SOURCES}
     INCLUDE_DIRS "." "${CMAKE_CURRENT_LIST_DIR}/../vendor" "${CMAKE_CURRENT_LIST_DIR}/../vendor/qrcodegen"
     PRIV_INCLUDE_DIRS "${H3_DIR}" "${T5_EPDIY_DIR}/examples/demo/main"
 
